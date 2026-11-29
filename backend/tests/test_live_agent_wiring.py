@@ -174,16 +174,14 @@ def test_tool_is_registered_and_offered_to_the_model():
     assert set(TOOL_DESCRIPTIONS) == set(TOOL_REGISTRY)
 
 
-def test_description_restricts_live_search_to_explicit_requests():
+def test_live_search_is_the_default_tool_and_demo_is_explicit_only():
     text = TOOL_DESCRIPTIONS["search_live_properties"]
-    assert "ONLY when the customer explicitly" in text
-    assert "search_properties instead" in text
+    assert "default tool for every property search" in text
+    assert "do not say 'live'" in text
     assert "credit" in text
     assert "demo" in TOOL_DESCRIPTIONS["get_property_details"]
-
-
-def test_ordinary_search_description_unchanged_in_meaning():
-    assert "Use this when the customer wants property options." in TOOL_DESCRIPTIONS["search_properties"]
+    demo = TOOL_DESCRIPTIONS["search_properties"]
+    assert "SAMPLE" in demo and "ONLY when the customer explicitly asks" in demo
 
 
 def test_schema_requires_location_and_rejects_extras():
@@ -230,7 +228,7 @@ def test_schema_budget_rules():
     "fragment",
     [
         "LIVE LISTINGS (search_live_properties)",
-        "explicitly asks",
+        "Live search is the default",
         "Never describe demo data as live",
         "Never top up a short or empty",
         "Never invent a price",

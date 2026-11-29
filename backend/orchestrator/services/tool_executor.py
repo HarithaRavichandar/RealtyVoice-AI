@@ -960,12 +960,30 @@ async def execute_search_live_properties(
             "error": "live_search_disabled",
             "message": "Live listing search is turned off.",
         }
-    if not _live_configured():
+    from backend.services.inventory.provider_registry import enabled_keys
+
+    keys = enabled_keys()
+    if not keys:
+        return {
+            "tool": tool, "inventory": "live", "fallback_used": False,
+            "error": "live_search_disabled",
+            "message": "No live listing provider is enabled.",
+        }
+    if keys == ["99acres"] and not _live_configured():
         return {
             "tool": tool, "inventory": "live", "fallback_used": False,
             "error": "live_not_configured",
             "message": "Live listings are not available right now.",
         }
+    if keys != ["99acres"]:
+        return await _execute_multi_provider_search(
+            session=session,
+            conversation_id=conversation_id,
+            criteria=criteria,
+            applied_defaults=applied_defaults,
+            request_id=request_id,
+            limit=limit,
+        )
 
     provider = _create_live_provider()
     service = InventorySearchService(
@@ -997,3 +1015,124 @@ async def execute_search_live_properties(
         if close is not None:
             await close()
     return format_live_outcome(outcome, applied_defaults)
+
+
+_PROVIDER_ERROR_PRIORITY = (
+    ("credit_limit_reached", "live_credit_limit_reached"),
+    ("failed", "live_search_failed"),
+    ("invalid_request", "live_invalid_request"),
+    ("duplicate_request", "live_duplicate_request"),
+    ("not_configured", "live_not_configured"),
+)
+
+
+def format_multi_outcome(
+    multi: Any, applied_defaults: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """The tool result for a search across several providers.
+
+    Partial success is reported, not hidden: ``providers`` lists what every
+    provider did, and ``partial`` is true when some failed or were skipped.
+    """
+    providers = []
+    items: list[Dict[str, Any]] = []
+    credits_this_search = 0
+    fetched = []
+    statuses = []
+    kept = {(l.source_label, l.ref.external_id) for l in multi.listings}
+    for key, po in multi.outcomes.items():
+        formatted = format_live_outcome(po.outcome, applied_defaults) if po.outcome else {}
+        status = po.status
+        statuses.append(status)
+        entry: Dict[str, Any] = {"provider": key, "portal": po.portal, "status": status}
+        if formatted.get("error"):
+            entry["error"] = formatted["error"]
+            entry["message"] = formatted.get("message")
+            if formatted.get("failure_kind"):
+                entry["failure_kind"] = formatted["failure_kind"]
+        provider_items = [
+            item for item in formatted.get("items", [])
+            if (item.get("source"), item.get("listing_id")) in kept
+        ]
+        entry["listings"] = len(provider_items)
+        if po.outcome and po.outcome.status == "ok" and formatted.get("fetched_at"):
+            fetched.append(str(formatted["fetched_at"]))
+        credits_this_search += (formatted.get("credits") or {}).get("used_this_search", 0) or 0
+        items.extend(provider_items)
+        providers.append(entry)
+
+    response: Dict[str, Any] = {
+        "tool": "search_live_properties",
+        "inventory": "live",
+        "multi_provider": True,
+        "fallback_used": False,
+        "providers": providers,
+        "applied_defaults": applied_defaults or {},
+        "credits": {"used_this_search": credits_this_search},
+        "also_listed_on": [
+            {
+                "listing_id": g.primary.ref.external_id,
+                "source": g.primary.source_label,
+                "others": [{"source": o.source_label, "url": o.url} for o in g.others],
+            }
+            for g in multi.duplicates
+        ],
+    }
+    answered = [s for s in statuses if s in ("ok", "no_results")]
+    if items:
+        response.update({"total": len(items), "shown": len(items), "items": items})
+        if fetched:
+            response["fetched_at"] = min(fetched)
+    elif not answered:
+        for status, code in _PROVIDER_ERROR_PRIORITY:
+            if status in statuses:
+                response["error"] = code
+                break
+        else:
+            response["error"] = "live_search_failed"
+        response["message"] = "No live provider could return listings."
+    else:
+        response.update({"total": 0, "shown": 0, "items": []})
+    response["partial"] = bool(answered) and len(answered) < len(statuses)
+    return response
+
+
+async def _execute_multi_provider_search(
+    *,
+    session: Session,
+    conversation_id: int,
+    criteria: Dict[str, Any],
+    applied_defaults: Optional[Dict[str, Any]],
+    request_id: Optional[str],
+    limit: int,
+) -> Dict[str, Any]:
+    import uuid
+
+    from backend import config
+    from backend.services.inventory import CreditPolicy, SearchCriteria
+    from backend.services.inventory.orchestrator import MultiProviderSearch
+    from backend.services.inventory.provider_registry import build_providers
+    from backend.services.inventory.sql_ledger import SqlCreditLedger
+
+    providers = build_providers({"99acres": _create_live_provider})
+    search = MultiProviderSearch(
+        providers,
+        ledger=SqlCreditLedger(session),
+        policy=CreditPolicy(limit_per_conversation=limit),
+        cache=_live_cache(),
+        max_concurrency=config.PROVIDER_MAX_CONCURRENCY,
+        daily_credit_limit=config.PROVIDER_DAILY_CREDIT_LIMIT,
+        timeout_seconds=float(config.APISH_TIMEOUT_SECONDS) + 5.0,
+    )
+    try:
+        multi = await search.search(
+            str(conversation_id),
+            SearchCriteria(**criteria),
+            request_id=request_id or uuid.uuid4().hex,
+        )
+    finally:
+        for provider in providers.values():
+            close = getattr(provider, "close", None)
+            if close is not None:
+                await close()
+    return format_multi_outcome(multi, applied_defaults)

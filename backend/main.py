@@ -217,3 +217,12 @@ app.include_router(
     voice_router,
     prefix="/api"
 )
+
+
+# --------------------------------------------------
+# OPERATOR ROUTES (provider usage; off unless ADMIN_API_TOKEN is set)
+# --------------------------------------------------
+
+from .admin_router import router as admin_router
+
+app.include_router(admin_router, prefix="/api")

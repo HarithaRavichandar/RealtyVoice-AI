@@ -188,6 +188,15 @@ def _non_negative_int_env(name: str, default: int) -> int:
 
 LIVE_CREDITS_PER_CONVERSATION = _non_negative_int_env("LIVE_CREDITS_PER_CONVERSATION", 3)
 
+# Which inventory ordinary customer property searches use.
+#   live (default): every property search runs against the live providers; the
+#                   demo (SQLite) dataset is used only if the customer asks for
+#                   sample/demonstration properties.
+#   demo:           development/testing only; searches use the demo dataset.
+PROPERTY_SEARCH_MODE = os.getenv("PROPERTY_SEARCH_MODE", "live").strip().lower() or "live"
+if PROPERTY_SEARCH_MODE not in {"live", "demo"}:
+    raise ValueError("PROPERTY_SEARCH_MODE must be 'live' or 'demo'")
+
 # How long a live search result is reused for an identical repeat search, in
 # seconds (in memory only). 0 turns the cache off.
 LIVE_CACHE_TTL_SECONDS = _non_negative_int_env("LIVE_CACHE_TTL_SECONDS", 600)
@@ -196,6 +205,21 @@ LIVE_CACHE_TTL_SECONDS = _non_negative_int_env("LIVE_CACHE_TTL_SECONDS", 600)
 # (waiting as long as the provider asks). Raises the chance a turn completes on
 # a low-limit tier at the cost of a slower reply. 0 keeps the old single retry.
 LLM_RATE_LIMIT_MAX_RETRIES = _non_negative_int_env("LLM_RATE_LIMIT_MAX_RETRIES", 3)
+
+# Live providers. Only 99acres (through API.SH) has a verified adapter; the
+# others are disabled stubs until their documentation and terms are verified
+# (see backend/services/inventory/provider_registry.py). Enabling a stub makes
+# it report "not configured"; it never returns invented data.
+PROVIDER_99ACRES_ENABLED = _bool_env("PROVIDER_99ACRES_ENABLED", True)
+PROVIDER_MAGICBRICKS_ENABLED = _bool_env("PROVIDER_MAGICBRICKS_ENABLED", False)
+PROVIDER_HOUSING_ENABLED = _bool_env("PROVIDER_HOUSING_ENABLED", False)
+PROVIDER_NOBROKER_ENABLED = _bool_env("PROVIDER_NOBROKER_ENABLED", False)
+PROVIDER_SQUAREYARDS_ENABLED = _bool_env("PROVIDER_SQUAREYARDS_ENABLED", False)
+# Credits one provider may use per UTC day across all conversations (0 = no
+# daily limit). A provider at its limit is skipped, not queried.
+PROVIDER_DAILY_CREDIT_LIMIT = _non_negative_int_env("PROVIDER_DAILY_CREDIT_LIMIT", 0)
+# Providers searched at the same time, and the wait for each one, in seconds.
+PROVIDER_MAX_CONCURRENCY = max(1, _non_negative_int_env("PROVIDER_MAX_CONCURRENCY", 3))
 
 __all__ = [
     "PROJECT_ROOT",
@@ -230,6 +254,14 @@ __all__ = [
     "APISH_TIMEOUT_SECONDS",
     "LIVE_CREDITS_PER_CONVERSATION",
     "LIVE_CACHE_TTL_SECONDS",
+    "PROPERTY_SEARCH_MODE",
+    "PROVIDER_99ACRES_ENABLED",
+    "PROVIDER_MAGICBRICKS_ENABLED",
+    "PROVIDER_HOUSING_ENABLED",
+    "PROVIDER_NOBROKER_ENABLED",
+    "PROVIDER_SQUAREYARDS_ENABLED",
+    "PROVIDER_DAILY_CREDIT_LIMIT",
+    "PROVIDER_MAX_CONCURRENCY",
     "LLM_RATE_LIMIT_MAX_RETRIES",
 ]
 

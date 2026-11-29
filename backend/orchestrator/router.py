@@ -149,6 +149,8 @@ def _collect_live_listings(
                 if key not in ("inventory", "source", "fetched_at")
                 and candidate.get(key) is not None
             }
+            if result.get("multi_provider") and candidate.get("source"):
+                data["source"] = str(candidate["source"])
             if result.get("fetched_at"):
                 data["fetched_at"] = str(result["fetched_at"])
             if candidate.get("listing_id") is not None:
