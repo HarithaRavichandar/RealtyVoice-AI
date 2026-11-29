@@ -872,6 +872,11 @@ def format_live_outcome(
         "credits": _live_credit_summary(data),
         "applied_defaults": applied_defaults or {},
     }
+    if data.get("served_from_cache"):
+        # No call was made and no credit was used: the model must say these
+        # are earlier results, with their original fetch time.
+        response["served_from_our_cache"] = True
+        response["cache_age_seconds"] = data.get("cache_age_seconds")
     status = data.get("status")
     if status in _LIVE_ERROR_CODES:
         response["error"] = _LIVE_ERROR_CODES[status]
@@ -899,6 +904,22 @@ def format_live_outcome(
     if data.get("message"):
         response["message"] = data["message"]
     return {k: v for k, v in response.items() if v is not None}
+
+
+_LIVE_CACHE = None
+_LIVE_CACHE_TTL = None
+
+
+def _live_cache():
+    """The process-wide live result cache (rebuilt if the setting changes)."""
+    global _LIVE_CACHE, _LIVE_CACHE_TTL
+    from backend import config
+    from backend.services.inventory.result_cache import LiveResultCache
+
+    ttl = config.LIVE_CACHE_TTL_SECONDS
+    if _LIVE_CACHE is None or _LIVE_CACHE_TTL != ttl:
+        _LIVE_CACHE, _LIVE_CACHE_TTL = LiveResultCache(ttl), ttl
+    return _LIVE_CACHE
 
 
 async def execute_search_live_properties(
@@ -951,6 +972,7 @@ async def execute_search_live_properties(
         {Inventory.LIVE: provider},
         ledger=SqlCreditLedger(session),
         policy=CreditPolicy(limit_per_conversation=limit),
+        cache=_live_cache(),
     )
     try:
         outcome = await service.search(

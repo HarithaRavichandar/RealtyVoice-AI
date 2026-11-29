@@ -29,6 +29,7 @@ from backend.orchestrator.providers.failures import CUSTOMER_MESSAGES, FailureKi
 from .base import PropertyProvider
 from .credits import CreditLedger, CreditPolicy, InMemoryCreditLedger
 from .dedup import dedupe
+from .result_cache import LiveResultCache, cache_key
 from .errors import InventoryConfigError, InventoryError, InventoryRequestError
 from .models import (
     EXCLUDED_BEDROOMS_MISMATCH,
@@ -102,6 +103,10 @@ class InventoryOutcome:
     credits_confirmed: int = 0
     credits_unconfirmed: int = 0
     request_id: Optional[str] = None
+    # True when the result came from our own short-lived cache: no call was
+    # made and no credit was used. ``fetched_at`` then shows the original time.
+    served_from_cache: bool = False
+    cache_age_seconds: Optional[int] = None
     # Always false: nothing here substitutes another inventory for a failure.
     fallback_used: bool = False
 
@@ -155,7 +160,9 @@ class InventorySearchService:
         *,
         ledger: Optional[CreditLedger] = None,
         policy: Optional[CreditPolicy] = None,
+        cache: Optional[LiveResultCache] = None,
     ) -> None:
+        self._cache = cache
         self._providers = dict(providers)
         self._ledger: CreditLedger = ledger or InMemoryCreditLedger()
         self._policy = policy or CreditPolicy()
@@ -176,6 +183,28 @@ class InventorySearchService:
         # A ledger that can reserve records the request before it is sent and
         # refuses a repeated request id. Others keep the simple add() flow.
         reserving = live and request_id is not None and hasattr(self._ledger, "reserve")
+
+        # A repeat of a recent live search is answered from our own cache: no
+        # call, no credit, and the original fetch time stays on the result.
+        key = None
+        if live and self._cache is not None and self._cache.enabled:
+            key = cache_key(provider.source_name, criteria)
+            hit = self._cache.get(key)
+            if hit is not None:
+                cached_result, age = hit
+                processed = self._postprocess(cached_result, criteria, live)
+                return InventoryOutcome(
+                    status=OK if processed.listings else NO_RESULTS,
+                    inventory=inventory,
+                    source=provider.source_name,
+                    result=processed,
+                    message=None if processed.listings else _MESSAGES[NO_RESULTS],
+                    credits_used_total=self._ledger.used(conversation_key),
+                    credits_limit=limit,
+                    request_id=request_id,
+                    served_from_cache=True,
+                    cache_age_seconds=int(age),
+                )
 
         if live and self._ledger.used(conversation_key) >= self._policy.limit_per_conversation:
             return InventoryOutcome(
@@ -249,6 +278,8 @@ class InventorySearchService:
                 unconfirmed = 1  # call succeeded but its cost was not reported
             settle(confirmed, unconfirmed, OK if result.listings else NO_RESULTS)
         charged = confirmed + unconfirmed
+        if key is not None:
+            self._cache.put(key, result)
 
         result = self._postprocess(result, criteria, live)
         status = OK if result.listings else NO_RESULTS

@@ -356,6 +356,12 @@ LIVE LISTINGS (search_live_properties):
     matched, and offer to search again with different criteria. Put a
     bedroom count such as "2 BHK" in configuration and a kind such as
     apartment or villa in property_type.
+
+53. If a live result has served_from_our_cache true, it repeats an
+    earlier identical search: no new call was made and no credit was
+    used. Say the results are from an earlier search and give
+    fetched_at as the time they were fetched; offer a fresh search only
+    if the customer asks, and say it would use a credit.
 """
 
 

@@ -120,6 +120,8 @@ class ApishFixture:
 def live(monkeypatch):
     """Configure live search; returns a setter for the provider in use."""
     monkeypatch.setattr(config, "LIVE_CREDITS_PER_CONVERSATION", 3)
+    # The result cache is covered by its own tests; it is off elsewhere.
+    monkeypatch.setattr(config, "LIVE_CACHE_TTL_SECONDS", 0)
     monkeypatch.setattr(tool_executor, "_live_configured", lambda: True)
     holder = SimpleNamespace(provider=None)
 
@@ -969,3 +971,104 @@ def test_live_listing_cards_collected_from_live_results_only():
     assert cards[0].fetched_at == "2026-11-29T10:00:00+00:00"
     assert cards[0].inventory == "live"
     assert "API.SH" in cards[0].source
+
+
+# --------------------------------------------------
+# Own result cache (task 5.5)
+# --------------------------------------------------
+
+def _cached_provider(live, monkeypatch):
+    from backend.services.inventory.models import (
+        NormalizedProperty,
+        RecordKind,
+        SourceRef,
+    )
+
+    monkeypatch.setattr(config, "LIVE_CACHE_TTL_SECONDS", 600)
+    tool_executor._LIVE_CACHE = None
+    listing = NormalizedProperty(
+        ref=SourceRef(APISH_SOURCE, RecordKind.PROPERTY, "1"),
+        inventory=Inventory.LIVE,
+        source_label=APISH_SOURCE_LABEL,
+        title="2 BHK",
+        price=Decimal("5000000"),
+        bedrooms=2,
+    )
+    return live.use(MockPropertyProvider(ProviderResult(
+        source=APISH_SOURCE, inventory=Inventory.LIVE,
+        listings=(listing,), credits_used=1, fetched_at=None)))
+
+
+@pytest.mark.asyncio
+async def test_repeat_search_is_served_from_cache_without_a_credit(
+    dbsession, conversation, live, monkeypatch
+):
+    mock = _cached_provider(live, monkeypatch)
+    result = await run_turn(
+        dbsession, conversation,
+        [tool_turn(live_call(call_id="a"), live_call(call_id="b")), final()],
+    )
+    first, second = [r["result"] for r in result.tool_results]
+    assert len(mock.calls) == 1
+    assert "served_from_our_cache" not in first
+    assert second["served_from_our_cache"] is True
+    assert second["items"] and second["items"][0]["listing_id"] == "1"
+    # The second answer used no credit.
+    assert second["credits"]["used_in_conversation"] == first["credits"]["used_in_conversation"] == 1
+    assert SqlCreditLedger(dbsession).used(str(conversation.conversation_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_different_search_is_not_served_from_cache(
+    dbsession, conversation, live, monkeypatch
+):
+    mock = _cached_provider(live, monkeypatch)
+    await run_turn(
+        dbsession, conversation,
+        [tool_turn(
+            live_call({"location": "Whitefield"}, call_id="a"),
+            live_call({"location": "Hebbal"}, call_id="b"),
+        ), final()],
+    )
+    assert len(mock.calls) == 2
+
+
+def test_cache_expires_and_ignores_empty_results():
+    from backend.services.inventory.models import SearchCriteria
+    from backend.services.inventory.result_cache import LiveResultCache, cache_key
+
+    now = [0.0]
+    cache = LiveResultCache(10, clock=lambda: now[0])
+    key = cache_key("s", SearchCriteria(location=" Whitefield "))
+    assert key == cache_key("s", SearchCriteria(location="whitefield"))
+
+    empty = ProviderResult(source="s", inventory=Inventory.LIVE)
+    cache.put(key, empty)
+    assert cache.get(key) is None  # empty results are never kept
+
+    full = ProviderResult(source="s", inventory=Inventory.LIVE, listings=(object(),))
+    cache.put(key, full)
+    now[0] = 9
+    assert cache.get(key)[1] == 9
+    now[0] = 10
+    assert cache.get(key) is None  # expired
+
+
+def test_cache_off_when_ttl_zero_and_bounded():
+    from backend.services.inventory.result_cache import LiveResultCache
+
+    full = ProviderResult(source="s", inventory=Inventory.LIVE, listings=(object(),))
+    off = LiveResultCache(0)
+    off.put("k", full)
+    assert off.get("k") is None
+
+    small = LiveResultCache(60, max_entries=2)
+    for name in "abc":
+        small.put(name, full)
+    assert small.get("a") is None and small.get("c") is not None
+
+
+def test_prompt_explains_cached_results_and_env_example_has_setting():
+    assert "served_from_our_cache" in SYSTEM_PROMPT
+    text = (Path(__file__).parents[2] / ".env.example").read_text("utf-8")
+    assert "LIVE_CACHE_TTL_SECONDS" in text
