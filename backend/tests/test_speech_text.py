@@ -166,3 +166,25 @@ class TestPrepareSpokenResponse:
         display, spoken = prepare_spoken_response(text)
         assert display == text
         assert spoken == text
+
+
+class TestSpokenTagTolerance:
+    def test_case_and_spaces_in_tags(self):
+        display, spoken = extract_spoken_block("Hi.\n[ spoken ]Short.[ / Spoken ]")
+        assert display == "Hi." and spoken == "Short."
+
+    def test_unclosed_tag_takes_the_rest(self):
+        display, spoken = extract_spoken_block("Details here.\n[SPOKEN]Three flats found")
+        assert display == "Details here." and spoken == "Three flats found"
+
+    def test_several_blocks_are_joined(self):
+        display, spoken = extract_spoken_block("A [SPOKEN]one.[/SPOKEN] B [SPOKEN]two.[/SPOKEN]")
+        assert spoken == "one. two." and "SPOKEN" not in display
+
+    def test_stray_closing_tag_never_reaches_the_display(self):
+        display, spoken = extract_spoken_block("Text [/SPOKEN] more")
+        assert "SPOKEN" not in display and spoken is None
+
+    def test_empty_block_falls_back_to_none(self):
+        display, spoken = extract_spoken_block("Text [SPOKEN][/SPOKEN]")
+        assert display == "Text" and spoken is None
