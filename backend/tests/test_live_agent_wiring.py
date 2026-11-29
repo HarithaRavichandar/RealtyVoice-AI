@@ -255,6 +255,14 @@ def test_prompt_matches_the_trimmed_checks():
     assert "not_requested" not in squash.split("LIVE LISTINGS")[1]
 
 
+def test_prompt_attributes_live_results_accurately():
+    squash = " ".join(SYSTEM_PROMPT.split())
+    assert "fetched through the API.SH data service" in squash
+    assert 'Never call them official' in squash
+    assert "how many are shown out of the total" in squash
+    assert "possession is not stated" in squash
+
+
 def test_prompt_keeps_earlier_rules():
     assert "is_synthetic" in SYSTEM_PROMPT and "Ready to Move" in SYSTEM_PROMPT
     assert "45." in SYSTEM_PROMPT and "46." in SYSTEM_PROMPT and "51." in SYSTEM_PROMPT

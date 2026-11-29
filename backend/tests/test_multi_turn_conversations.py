@@ -721,6 +721,11 @@ def test_rate_limited_response_passes_retry_after_through(chat, monkeypatch):
 
     monkeypatch.setattr("backend.orchestrator.services.agent_service._PROVIDER_RETRY_DELAY", 0)
 
+    async def no_sleep(seconds):  # the provider asked for a real wait; do not take it
+        return None
+
+    monkeypatch.setattr("backend.orchestrator.services.agent_service.asyncio.sleep", no_sleep)
+
     async def fail(messages, tools=None, **kwargs):
         raise GroqRateLimitError("slow", retry_after="12")
 

@@ -9,6 +9,7 @@ was thrown away.
 
 import asyncio
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -188,11 +189,77 @@ async def test_a_real_quota_is_not_retried(sleeps):
 
 
 @pytest.mark.asyncio
-async def test_only_one_retry(sleeps):
+async def test_rate_limit_is_retried_up_to_the_configured_number(sleeps, monkeypatch):
+    from backend import config
+
+    monkeypatch.setattr(config, "LLM_RATE_LIMIT_MAX_RETRIES", 3)
+    limited = lambda: GroqRateLimitError("x", retry_after="2")  # noqa: E731
+    provider = Scripted(limited(), limited(), limited(), ProviderResponse(content="ok"))
+    result = await _chat_with_retry(provider, [], [])
+    assert result.content == "ok" and provider.calls == 4 and sleeps == [2.5, 2.5, 2.5]
+
+
+@pytest.mark.asyncio
+async def test_gives_up_after_the_configured_retries(sleeps, monkeypatch):
+    from backend import config
+
+    monkeypatch.setattr(config, "LLM_RATE_LIMIT_MAX_RETRIES", 2)
+    provider = Scripted(*[GroqRateLimitError("x", retry_after="2") for _ in range(3)])
+    with pytest.raises(GroqRateLimitError):
+        await _chat_with_retry(provider, [], [])
+    assert provider.calls == 3 and len(sleeps) == 2
+
+
+@pytest.mark.asyncio
+async def test_zero_keeps_the_old_single_retry(sleeps, monkeypatch):
+    from backend import config
+
+    monkeypatch.setattr(config, "LLM_RATE_LIMIT_MAX_RETRIES", 0)
     provider = Scripted(GroqRateLimitError("x", retry_after="2"), GroqRateLimitError("x", retry_after="2"))
     with pytest.raises(GroqRateLimitError):
         await _chat_with_retry(provider, [], [])
     assert provider.calls == 2 and len(sleeps) == 1
+
+
+@pytest.mark.asyncio
+async def test_total_wait_is_capped(sleeps, monkeypatch):
+    from backend import config
+
+    monkeypatch.setattr(config, "LLM_RATE_LIMIT_MAX_RETRIES", 5)
+    provider = Scripted(*[GroqRateLimitError("x", retry_after="29") for _ in range(6)])
+    with pytest.raises(GroqRateLimitError):
+        await _chat_with_retry(provider, [], [])
+    assert sum(sleeps) <= agent_service._MAX_TOTAL_RETRY_WAIT and len(sleeps) == 3
+
+
+@pytest.mark.asyncio
+async def test_timeouts_still_get_one_retry(sleeps, monkeypatch):
+    from backend import config
+    from backend.orchestrator.providers.groq_provider import GroqTimeoutError
+
+    monkeypatch.setattr(config, "LLM_RATE_LIMIT_MAX_RETRIES", 3)
+    provider = Scripted(GroqTimeoutError("t"), GroqTimeoutError("t"))
+    with pytest.raises(GroqTimeoutError):
+        await _chat_with_retry(provider, [], [])
+    assert provider.calls == 2
+
+
+def test_setting_default_and_validation(monkeypatch):
+    import importlib
+
+    from backend import config
+
+    assert config.LLM_RATE_LIMIT_MAX_RETRIES == 3
+    monkeypatch.setenv("LLM_RATE_LIMIT_MAX_RETRIES", "-1")
+    with pytest.raises(ValueError):
+        importlib.reload(config)
+    monkeypatch.delenv("LLM_RATE_LIMIT_MAX_RETRIES")
+    importlib.reload(config)
+
+
+def test_env_example_documents_the_setting():
+    text = (Path(__file__).resolve().parents[2] / ".env.example").read_text("utf-8")
+    assert "LLM_RATE_LIMIT_MAX_RETRIES=3" in text
 
 
 @pytest.mark.parametrize("value, expected", [("10", 10.5), (None, 2.0), ("abc", 2.0), ("31", None), ("30", 30.5)])

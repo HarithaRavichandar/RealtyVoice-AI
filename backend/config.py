@@ -188,6 +188,11 @@ def _non_negative_int_env(name: str, default: int) -> int:
 
 LIVE_CREDITS_PER_CONVERSATION = _non_negative_int_env("LIVE_CREDITS_PER_CONVERSATION", 3)
 
+# How many times a model call that hit a per-minute rate limit is retried
+# (waiting as long as the provider asks). Raises the chance a turn completes on
+# a low-limit tier at the cost of a slower reply. 0 keeps the old single retry.
+LLM_RATE_LIMIT_MAX_RETRIES = _non_negative_int_env("LLM_RATE_LIMIT_MAX_RETRIES", 3)
+
 __all__ = [
     "PROJECT_ROOT",
     "DATA_DIR",
@@ -220,5 +225,6 @@ __all__ = [
     "APISH_BASE_URL",
     "APISH_TIMEOUT_SECONDS",
     "LIVE_CREDITS_PER_CONVERSATION",
+    "LLM_RATE_LIMIT_MAX_RETRIES",
 ]
 

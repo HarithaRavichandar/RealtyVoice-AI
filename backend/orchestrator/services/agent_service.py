@@ -311,6 +311,9 @@ LIVE LISTINGS (search_live_properties):
     and never describe live listings as part of the demo dataset. State
     the source of every property you recommend: for a live listing use
     its "source" field and mention its url so the customer can open it.
+    Call live results "99acres listings fetched through the API.SH data
+    service". Never call them official, never say they come "directly
+    from 99acres" or from "the 99acres API".
 
 48. Never mix the two. If the customer wants both, present them in
     separate, clearly labelled groups. Never top up a short or empty
@@ -340,8 +343,10 @@ LIVE LISTINGS (search_live_properties):
     a check says "unknown", say it could not be confirmed. Checks the
     customer did not ask for are left out. If "excluded" shows listings held out (for example
     budget_unknown: listings with no price) or removed for not matching,
-    mention that briefly. Say the results were fetched at "fetched_at"
-    and that availability must be confirmed on the listing itself. Live
+    mention that briefly. Always say when the results were fetched
+    ("fetched_at"), how many are shown out of the total, and that
+    availability must be confirmed on the listing itself. Where
+    possession_text is missing, say possession is not stated. Live
     listings are not saved, scored or matched to a lead, and
     get_property_details does not work for them.
 
@@ -571,6 +576,8 @@ _PROVIDER_RETRY_DELAY = 2.0
 # margin) when it is reasonable; give up at once when it is not. Retrying only
 # repeats the model call - tools that already ran are never run again.
 _MAX_RETRY_WAIT = 30.0
+# Longest a single model call may spend waiting across all its retries.
+_MAX_TOTAL_RETRY_WAIT = 90.0
 _RETRY_MARGIN = 0.5
 
 
@@ -595,10 +602,19 @@ async def _chat_with_retry(
     *,
     max_retries: int = 1,
 ) -> ProviderResponse:
-    """Call the provider with a single retry on transient errors."""
-    last_error: Exception | None = None
+    """Call the provider, retrying transient errors.
 
-    for attempt in range(1 + max_retries):
+    Timeouts get ``max_retries`` retries. A per-minute rate limit gets
+    ``LLM_RATE_LIMIT_MAX_RETRIES`` (if larger), each waiting as long as the
+    provider asked, up to ``_MAX_TOTAL_RETRY_WAIT`` seconds in all.
+    """
+    from backend import config
+
+    rate_limit_retries = max(max_retries, config.LLM_RATE_LIMIT_MAX_RETRIES)
+    attempt = 0
+    waited = 0.0
+
+    while True:
         try:
             return await provider.chat_completion(
                 messages=messages,
@@ -610,22 +626,24 @@ async def _chat_with_retry(
             if error_type not in _RETRYABLE_PROVIDER_ERRORS:
                 raise
 
-            last_error = exc
+            allowed = rate_limit_retries if error_type == "GroqRateLimitError" else max_retries
+            if attempt >= allowed:
+                raise
 
             wait = _retry_wait(exc)
-            if wait is None:
+            if wait is None or waited + wait > _MAX_TOTAL_RETRY_WAIT:
                 raise  # asked to wait longer than is reasonable inside a turn
 
-            if attempt < max_retries:
-                logger.warning(
-                    "Transient provider error (%s), retrying in %.1fs…",
-                    error_type,
-                    wait,
-                )
-                await asyncio.sleep(wait)
-
-    # All retries exhausted.
-    raise last_error  # type: ignore[misc]
+            logger.warning(
+                "Transient provider error (%s), retrying in %.1fs (retry %d of %d)…",
+                error_type,
+                wait,
+                attempt + 1,
+                allowed,
+            )
+            await asyncio.sleep(wait)
+            waited += wait
+            attempt += 1
 
 
 async def _execute_registered_tool(
