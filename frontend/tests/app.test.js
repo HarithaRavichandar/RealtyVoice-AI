@@ -109,7 +109,8 @@ const context = {
     Number,
     Array,
     Object,
-    RegExp
+    RegExp,
+    URL
 };
 
 vm.createContext(context);
@@ -120,7 +121,8 @@ vm.runInContext(
         globalThis.testExports = {
             parseMarkdown,
             splitTableRow,
-            createPropertyCard
+            createPropertyCard,
+            createLiveListingCard
         };
     `,
     context
@@ -129,7 +131,8 @@ vm.runInContext(
 const {
     parseMarkdown,
     splitTableRow,
-    createPropertyCard
+    createPropertyCard,
+    createLiveListingCard
 } = context.testExports;
 
 // --------------------------------------------------
@@ -406,4 +409,37 @@ describe("Property card provenance", () => {
         );
     });
 
+});
+
+describe("Live listing card", () => {
+
+    test("labels the card as live and unconfirmed, with source", () => {
+        const card = createLiveListingCard({
+            title: "3 BHK in Pune",
+            locality: "Baner",
+            city: "Pune",
+            price_text: "1.2 Cr",
+            url: "https://www.99acres.com/x",
+            source: "99acres listings fetched through the API.SH data service"
+        });
+
+        assert.ok(card.textContent.includes("Live listing"));
+        assert.ok(card.textContent.includes("not confirmed"));
+        assert.ok(card.textContent.includes("API.SH"));
+        assert.ok(card.textContent.includes("Not stated"));
+    });
+
+    test("only http(s) links become anchors", () => {
+        const bad = createLiveListingCard({
+            title: "x",
+            url: "javascript:alert(1)"
+        });
+        const good = createLiveListingCard({
+            title: "x",
+            url: "https://www.99acres.com/x"
+        });
+
+        assert.equal(findElements(bad, "a").length, 0);
+        assert.equal(findElements(good, "a").length, 1);
+    });
 });

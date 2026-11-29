@@ -446,6 +446,25 @@ body {
     color: #555;
 }
 
+/* Live listings (separate inventory from demo records) */
+
+.property-card.live-listing-card {
+    border-color: #b7d8c2;
+}
+
+.property-card .live-badge {
+    background: #e6f4ea;
+    color: #14532d;
+    border-color: #b7d8c2;
+}
+
+.property-card .live-listing-link {
+    align-self: flex-start;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: #173b70;
+}
+
 /* Legacy badge compatibility */
 
 .property-card .badge {

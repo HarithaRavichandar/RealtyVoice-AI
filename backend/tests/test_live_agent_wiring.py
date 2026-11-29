@@ -925,3 +925,47 @@ async def test_in_memory_ledger_flow_is_unchanged():
         assert outcome.credits_charged == 1
     blocked = await service.search(Inventory.LIVE, "c", SearchCriteria(location="Pune"))
     assert blocked.status == "credit_limit_reached" and len(mock.calls) == 2
+
+
+# --------------------------------------------------
+# Live listing cards in the agent response
+# --------------------------------------------------
+
+def test_live_listing_cards_collected_from_live_results_only():
+    from backend.orchestrator.router import _collect_live_listings
+
+    live = {
+        "tool_name": "search_live_properties",
+        "result": {
+            "inventory": "live",
+            "fetched_at": "2026-11-29T10:00:00+00:00",
+            "items": [
+                {
+                    "listing_id": 123,
+                    "title": "3 BHK in Baner",
+                    "url": "javascript:alert(1)",
+                    "price": 12000000,
+                    "bedrooms": 3,
+                    "unexpected": "dropped",
+                },
+                {"listing_id": "456", "title": "2 BHK", "url": "https://x.test/a"},
+            ],
+        },
+    }
+    demo = {
+        "tool_name": "search_properties",
+        "result": {"items": [{"property_id": 1}]},
+    }
+    failed = {
+        "tool_name": "search_live_properties",
+        "result": {"inventory": "live", "error": "live_search_failed", "items": [{"title": "x"}]},
+    }
+
+    cards = _collect_live_listings([demo, failed, live])
+
+    assert [c.listing_id for c in cards] == ["123", "456"]
+    assert cards[0].url is None
+    assert cards[1].url == "https://x.test/a"
+    assert cards[0].fetched_at == "2026-11-29T10:00:00+00:00"
+    assert cards[0].inventory == "live"
+    assert "API.SH" in cards[0].source

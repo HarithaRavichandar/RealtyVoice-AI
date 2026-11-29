@@ -138,6 +138,7 @@ def test_agent_response_schema_fields_remain_unchanged():
         "intent",
         "requirements",
         "matched_properties",
+        "live_listings",
         "next_action",
     }
 

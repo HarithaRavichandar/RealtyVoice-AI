@@ -72,6 +72,32 @@ class NextAction(BaseModel):
     message: Optional[str] = None
     property_ids: List[int] = Field(default_factory=list)
 
+class LiveListingCard(BaseModel):
+    """One live listing shown to the customer, kept apart from demo records."""
+    model_config = ConfigDict(extra="forbid")
+    inventory: Literal["live"] = "live"
+    listing_id: Optional[str] = None
+    title: Optional[str] = None
+    source: str = "99acres listings fetched through the API.SH data service"
+    url: Optional[str] = None
+    locality: Optional[str] = None
+    city: Optional[str] = None
+    price: Optional[Decimal] = None
+    price_text: Optional[str] = None
+    property_type_text: Optional[str] = None
+    bedrooms: Optional[int] = None
+    area_text: Optional[str] = None
+    furnishing: Optional[str] = None
+    possession_text: Optional[str] = None
+    fetched_at: Optional[str] = None
+
+    @field_validator("url")
+    @classmethod
+    def _http_only(cls, value):
+        if value is None:
+            return value
+        return value if value.lower().startswith(("https://", "http://")) else None
+
 class AgentResponse(BaseModel):
     session_id: str
     turn_id: int = Field(..., ge=0)
@@ -80,4 +106,5 @@ class AgentResponse(BaseModel):
     intent: Literal["property_search", "property_details", "callback_request", "general_question", "unknown"]
     requirements: CustomerRequirements = Field(default_factory=CustomerRequirements)
     matched_properties: List[PropertySearchItem] = Field(default_factory=list)
+    live_listings: List[LiveListingCard] = Field(default_factory=list)
     next_action: NextAction

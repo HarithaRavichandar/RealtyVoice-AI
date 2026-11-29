@@ -23,6 +23,7 @@ from .schemas import (
     AgentResponse,
     ConversationStartRequest,
     ConversationStartResponse,
+    LiveListingCard,
     NextAction,
 )
 
@@ -104,6 +105,37 @@ def _collect_matched_properties(
     return list(properties.values())
 
 
+def _collect_live_listings(
+    tool_results: list[dict[str, Any]],
+) -> list[LiveListingCard]:
+    """Live listings from successful live searches, as source-labelled cards."""
+
+    cards: dict[str, LiveListingCard] = {}
+    for entry in tool_results:
+        result = entry.get("result") or {}
+        if result.get("inventory") != "live" or result.get("error"):
+            continue
+        for candidate in result.get("items") or []:
+            if not isinstance(candidate, dict):
+                continue
+            data = {
+                key: candidate.get(key)
+                for key in LiveListingCard.model_fields
+                if key not in ("inventory", "source", "fetched_at")
+                and candidate.get(key) is not None
+            }
+            if result.get("fetched_at"):
+                data["fetched_at"] = str(result["fetched_at"])
+            if candidate.get("listing_id") is not None:
+                data["listing_id"] = str(candidate["listing_id"])
+            try:
+                card = LiveListingCard.model_validate(data)
+            except (ValidationError, TypeError, ValueError):
+                continue
+            cards[card.listing_id or card.url or str(len(cards))] = card
+    return list(cards.values())
+
+
 # --------------------------------------------------
 # AGENT RESPONSE CONSTRUCTION
 # --------------------------------------------------
@@ -122,6 +154,7 @@ def _build_agent_response(
     }
 
     matched_properties = _collect_matched_properties(tool_results)
+    live_listings = _collect_live_listings(tool_results)
 
     property_ids = [
         item.property_id for item in matched_properties
@@ -236,6 +269,7 @@ def _build_agent_response(
         intent=intent,
         requirements=requirements,
         matched_properties=matched_properties,
+        live_listings=live_listings,
         next_action=next_action,
     )
 

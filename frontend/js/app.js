@@ -834,6 +834,103 @@ function createPropertyCard(property) {
     return card;
 }
 
+function safeListingUrl(value) {
+    if (typeof value !== "string") return null;
+
+    try {
+        const parsed = new URL(value);
+
+        return parsed.protocol === "https:" || parsed.protocol === "http:"
+            ? parsed.href
+            : null;
+    } catch (error) {
+        return null;
+    }
+}
+
+function createLiveListingCard(listing) {
+    const card = document.createElement("article");
+
+    card.className = "property-card live-listing-card";
+
+    card.appendChild(
+        createTextElement(
+            "h4",
+            "property-title",
+            hasValue(listing.title) ? listing.title : "Live Listing"
+        )
+    );
+
+    // Live listings are a separate inventory from the demo records.
+    card.appendChild(
+        createTextElement(
+            "span",
+            "provenance-badge live-badge",
+            "Live listing — availability not confirmed"
+        )
+    );
+
+    appendPropertyField(
+        card,
+        "Location",
+        [listing.locality, listing.city].filter(hasValue).join(", ")
+    );
+    appendPropertyField(card, "Type", listing.property_type_text);
+    appendPropertyField(card, "Bedrooms", listing.bedrooms);
+
+    const price = hasValue(listing.price_text)
+        ? listing.price_text
+        : formatPrice(listing.price);
+
+    appendPropertyField(card, "Price", price);
+    appendPropertyField(card, "Area", listing.area_text);
+    appendPropertyField(card, "Furnishing", listing.furnishing);
+    appendPropertyField(
+        card,
+        "Possession",
+        hasValue(listing.possession_text)
+            ? listing.possession_text
+            : "Not stated"
+    );
+    appendPropertyField(card, "Source", listing.source);
+    appendPropertyField(card, "Fetched", formatDateTime(listing.fetched_at));
+
+    const href = safeListingUrl(listing.url);
+
+    if (href) {
+        const link = createTextElement(
+            "a",
+            "live-listing-link",
+            "View on 99acres"
+        );
+
+        link.href = href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        card.appendChild(link);
+    }
+
+    return card;
+}
+
+function formatDateTime(value) {
+    if (!hasValue(value)) return null;
+
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) {
+        return String(value);
+    }
+
+    return new Intl.DateTimeFormat("en-IN", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit"
+    }).format(date);
+}
+
 // ==================================================
 // 10. CALLBACK STATUS RENDERING
 // ==================================================
@@ -908,19 +1005,20 @@ function clearProperties() {
     }
 }
 
-function renderProperties(properties) {
+function renderProperties(properties, liveListings) {
     clearProperties();
 
-    if (
-        !Array.isArray(properties) ||
-        properties.length === 0 ||
-        !propertiesList ||
-        !propertiesPanel
-    ) {
+    if (!propertiesList || !propertiesPanel) {
         return;
     }
 
-    properties.forEach((property) => {
+    (Array.isArray(liveListings) ? liveListings : []).forEach((listing) => {
+        if (listing && typeof listing === "object" && !Array.isArray(listing)) {
+            propertiesList.appendChild(createLiveListingCard(listing));
+        }
+    });
+
+    (Array.isArray(properties) ? properties : []).forEach((property) => {
         if (
             !property ||
             typeof property !== "object" ||
@@ -1041,7 +1139,7 @@ async function sendMessage(message) {
         renderRequirements(data.requirements);
 
         // Matched property cards.
-        renderProperties(data.matched_properties);
+        renderProperties(data.matched_properties, data.live_listings);
 
         // Clear input only after successful completion.
         if (msgInput) {
