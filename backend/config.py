@@ -215,6 +215,22 @@ PROVIDER_MAGICBRICKS_ENABLED = _bool_env("PROVIDER_MAGICBRICKS_ENABLED", False)
 PROVIDER_HOUSING_ENABLED = _bool_env("PROVIDER_HOUSING_ENABLED", False)
 PROVIDER_NOBROKER_ENABLED = _bool_env("PROVIDER_NOBROKER_ENABLED", False)
 PROVIDER_SQUAREYARDS_ENABLED = _bool_env("PROVIDER_SQUAREYARDS_ENABLED", False)
+# Magicbricks and NoBroker are relayed by API.SH and use APISH_API_KEY.
+MAGICBRICKS_BASE_URL = os.getenv(
+    "MAGICBRICKS_BASE_URL", "https://api.api.sh/magicbricks/v1"
+).rstrip("/")
+NOBROKER_BASE_URL = os.getenv(
+    "NOBROKER_BASE_URL", "https://api.api.sh/nobroker/v1"
+).rstrip("/")
+# The value of NoBroker's ``kind`` parameter that asks for homes to BUY. The
+# provider page only shows ``rent``, so this stays empty (sale searches refused)
+# until it is confirmed in the API.SH playground.
+NOBROKER_SALE_KIND = os.getenv("NOBROKER_SALE_KIND", "").strip()
+# Square Yards is relayed by Scrappa, with its own key.
+SCRAPPA_API_KEY = os.getenv("SCRAPPA_API_KEY", "").strip()
+SQUAREYARDS_BASE_URL = os.getenv(
+    "SQUAREYARDS_BASE_URL", "https://scrappa.co/api/squareyards/v1"
+).rstrip("/")
 # Credits one provider may use per UTC day across all conversations (0 = no
 # daily limit). A provider at its limit is skipped, not queried.
 PROVIDER_DAILY_CREDIT_LIMIT = _non_negative_int_env("PROVIDER_DAILY_CREDIT_LIMIT", 0)
@@ -260,6 +276,11 @@ __all__ = [
     "PROVIDER_HOUSING_ENABLED",
     "PROVIDER_NOBROKER_ENABLED",
     "PROVIDER_SQUAREYARDS_ENABLED",
+    "MAGICBRICKS_BASE_URL",
+    "NOBROKER_BASE_URL",
+    "NOBROKER_SALE_KIND",
+    "SCRAPPA_API_KEY",
+    "SQUAREYARDS_BASE_URL",
     "PROVIDER_DAILY_CREDIT_LIMIT",
     "PROVIDER_MAX_CONCURRENCY",
     "LLM_RATE_LIMIT_MAX_RETRIES",

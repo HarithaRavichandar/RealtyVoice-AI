@@ -792,6 +792,40 @@ def _create_live_provider():
     )
 
 
+def _create_magicbricks_provider():
+    from backend import config
+    from backend.services.inventory.portal_adapters import MagicbricksProvider
+
+    return MagicbricksProvider(
+        config.APISH_API_KEY,
+        base_url=config.MAGICBRICKS_BASE_URL,
+        timeout=config.APISH_TIMEOUT_SECONDS,
+    )
+
+
+def _create_nobroker_provider():
+    from backend import config
+    from backend.services.inventory.portal_adapters import NoBrokerProvider
+
+    return NoBrokerProvider(
+        config.APISH_API_KEY,
+        base_url=config.NOBROKER_BASE_URL,
+        sale_kind=config.NOBROKER_SALE_KIND,
+        timeout=config.APISH_TIMEOUT_SECONDS,
+    )
+
+
+def _create_squareyards_provider():
+    from backend import config
+    from backend.services.inventory.portal_adapters import SquareYardsProvider
+
+    return SquareYardsProvider(
+        config.SCRAPPA_API_KEY,
+        base_url=config.SQUAREYARDS_BASE_URL,
+        timeout=config.APISH_TIMEOUT_SECONDS,
+    )
+
+
 def _live_item(listing: Dict[str, Any]) -> Dict[str, Any]:
     """A compact, source-labelled view of one live listing for the model."""
     ref = listing.get("ref") or {}
@@ -1147,7 +1181,14 @@ async def _execute_multi_provider_search(
     from backend.services.inventory.provider_registry import build_providers
     from backend.services.inventory.sql_ledger import SqlCreditLedger
 
-    providers = build_providers({"99acres": _create_live_provider})
+    providers = build_providers(
+        {
+            "99acres": _create_live_provider,
+            "magicbricks": _create_magicbricks_provider,
+            "nobroker": _create_nobroker_provider,
+            "squareyards": _create_squareyards_provider,
+        }
+    )
     search = MultiProviderSearch(
         providers,
         ledger=SqlCreditLedger(session),

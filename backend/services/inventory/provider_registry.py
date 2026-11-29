@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """The live providers RealtyVoice can use, and their compliance status.
 
-Only 99acres (through API.SH) has an adapter backed by verified documentation.
-The other portals are listed here with a disabled stub so the interface is
-ready; a stub never returns data. A successful API response is not proof that
+99acres, Magicbricks, NoBroker (through API.SH) and Square Yards (through
+Scrappa) have adapters built from the providers' own pages. Housing.com has
+only a disabled stub, which never returns data. A successful API response is not proof that
 the original portal permits commercial use, so the compliance status below is
 a register of what has actually been established, not of what works.
 """
@@ -52,23 +52,37 @@ PROVIDER_SPECS: Mapping[str, ProviderSpec] = {
     ),
     "magicbricks": ProviderSpec(
         "magicbricks", "Magicbricks", "API.SH", "PROVIDER_MAGICBRICKS_ENABLED",
-        ComplianceStatus.NOT_REVIEWED, False,
-        "API.SH Magicbricks page could not be read; no adapter built.",
+        ComplianceStatus.DOCUMENTATION_VERIFIED, True,
+        "Built from the API.SH Magicbricks page (endpoint, key header, response "
+        "fields, 1 credit per search). Optional request parameter names are inferred "
+        "from the response echo; results are re-checked locally. Never run against "
+        "a live account. API.SH states Magicbricks has no official data API; "
+        "Magicbricks' own permission is not established.",
     ),
     "housing": ProviderSpec(
         "housing", "Housing.com", "Init Computer", "PROVIDER_HOUSING_ENABLED",
         ComplianceStatus.NOT_REVIEWED, False,
-        "Init Computer Housing.com page could not be read; no adapter built.",
+        "The Init Computer Housing.com page was paused when checked ('This "
+        "deployment is temporarily paused'); no adapter built.",
     ),
     "nobroker": ProviderSpec(
         "nobroker", "NoBroker", "API.SH", "PROVIDER_NOBROKER_ENABLED",
-        ComplianceStatus.NOT_REVIEWED, False,
-        "API.SH NoBroker page could not be read; no adapter built.",
+        ComplianceStatus.DOCUMENTATION_VERIFIED, True,
+        "Built from the API.SH NoBroker page. The page only shows kind=rent, so "
+        "sale searches are refused until NOBROKER_SALE_KIND is set; the page "
+        "does not name the parameter for a place inside a city, so the place is "
+        "filtered locally and small localities will return little. Owner "
+        "contacts are never returned. Never run against a live account.",
     ),
     "squareyards": ProviderSpec(
         "squareyards", "Square Yards", "Scrappa", "PROVIDER_SQUAREYARDS_ENABLED",
-        ComplianceStatus.NOT_REVIEWED, False,
-        "Scrappa Square Yards page could not be read; no adapter built.",
+        ComplianceStatus.DOCUMENTATION_VERIFIED, True,
+        "Built from the Scrappa Square Yards page (city, category, bedrooms, "
+        "min_price, max_price from its example request). Needs SCRAPPA_API_KEY. "
+        "The locality filter needs an id from a separate call, so the search is "
+        "city-wide and the place is filtered locally; the per-call credit cost "
+        "is not stated. Scrappa says it is not affiliated with Square Yards. "
+        "Never run against a live account.",
     ),
 }
 

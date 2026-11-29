@@ -1,0 +1,336 @@
+# -*- coding: utf-8 -*-
+"""Tests for the Magicbricks, NoBroker and Square Yards adapters.
+
+The sample records are the ones printed on the providers' own pages (trimmed).
+No test touches the network: HTTP is simulated with ``httpx.MockTransport``.
+These tests prove the adapters read those documented shapes and refuse to
+guess; they do not prove the real services behave this way.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from decimal import Decimal
+
+import httpx
+import pytest
+
+from backend import config
+from backend.services.inventory import (
+    InventoryAPIError,
+    InventoryAuthError,
+    InventoryConfigError,
+    InventoryRequestError,
+    InventoryResponseError,
+    SearchCriteria,
+)
+from backend.services.inventory.portal_adapters import (
+    EXCLUDED_LOCALITY_NOT_MATCHED,
+    EXCLUDED_WRONG_PURPOSE,
+    MagicbricksProvider,
+    NoBrokerProvider,
+    SquareYardsProvider,
+    locality_matches,
+    possession_from_magicbricks,
+)
+from backend.services.inventory.provider_registry import (
+    PROVIDER_SPECS,
+    ComplianceStatus,
+    build_providers,
+)
+
+KEY = "sk-test-secret-123"
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def client(handler):
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+MB_RECORD = {
+    "id": "87092177",
+    "url": "https://www.magicbricks.com/propertyDetails/x",
+    "title": "3BHK Multistorey Apartment for New Property in Shelton Elite at Juhu",
+    "purpose": "Sale", "type": "Apartment", "price": 81351000, "price_text": "8.13 Cr",
+    "currency": "INR", "price_per_sqft": None, "bedrooms": 3, "bathrooms": 3,
+    "carpet_area": 1356, "carpet_area_unit": "Sq-ft", "furnishing": "Unfurnished",
+    "transaction": "New Property", "possession": "Mar '27", "locality": "Juhu",
+    "city": "Mumbai", "city_id": "4320", "latitude": 19.1136376, "longitude": 72.8309159,
+    "project": {"id": "5336113", "name": "Shelton Elite"},
+    "advertiser": {"type": "Agent", "name": "Desai Rakesh", "company": "Tejasvi Realty"},
+}
+
+
+def mb_body(*records, **extra):
+    body = {"city": "Mumbai", "purpose": "sale", "page": 1, "total": 61638,
+            "count": len(records), "next_page": 2, "results": list(records),
+            "cached": False, "credits_used": 1}
+    body.update(extra)
+    return body
+
+
+# --------------------------------------------------------------- Magicbricks
+
+def test_magicbricks_reads_the_documented_record():
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["key"] = request.headers.get("x-api-key")
+        return httpx.Response(200, json=mb_body(MB_RECORD))
+
+    p = MagicbricksProvider(KEY, client=client(handler))
+    r = run(p.search(SearchCriteria(location="Juhu, Mumbai", configuration="3 BHK",
+                                    max_budget=Decimal("90000000"))))
+    assert seen["key"] == KEY and KEY not in seen["url"]
+    assert seen["url"].startswith("https://api.api.sh/magicbricks/v1/search?")
+    assert dict(httpx.URL(seen["url"]).params) == {
+        "city": "Mumbai", "purpose": "sale", "locality": "Juhu",
+        "bedrooms": "3", "budget_max": "90000000",
+    }
+    (item,) = r.listings
+    assert item.ref.key == "apish_magicbricks:property:87092177"
+    assert item.price == Decimal(81351000) and item.bedrooms == 3
+    assert item.carpet_sqft == 1356.0 and item.locality == "Juhu"
+    assert item.possession_month == (2027, 3) and item.project_id == "5336113"
+    assert item.source_label.startswith("Magicbricks")
+    assert r.credits_used == 1 and r.upstream_total == 61638 and r.upstream_next_page == 2
+
+
+def test_magicbricks_needs_a_city_and_never_guesses_one():
+    p = MagicbricksProvider(KEY, client=client(lambda r: httpx.Response(500)))
+    with pytest.raises(InventoryRequestError):
+        p.build_params(SearchCriteria(location="Whitefield"))
+
+
+def test_magicbricks_page_two_only_when_asked():
+    p = MagicbricksProvider(KEY, client=client(lambda r: httpx.Response(200, json=mb_body())))
+    assert "page" not in p.build_params(SearchCriteria(location="Mumbai"))
+    assert p.build_params(SearchCriteria(location="Mumbai", page=2))["page"] == "2"
+
+
+def test_magicbricks_drops_other_localities_and_rent_records():
+    other = dict(MB_RECORD, id="2", locality="Bandra West")
+    rent = dict(MB_RECORD, id="3", purpose="Rent")
+    p = MagicbricksProvider(
+        KEY, client=client(lambda r: httpx.Response(200, json=mb_body(MB_RECORD, other, rent)))
+    )
+    r = run(p.search(SearchCriteria(location="Juhu, Mumbai")))
+    assert [l.ref.external_id for l in r.listings] == ["87092177"]
+    assert r.excluded == {EXCLUDED_LOCALITY_NOT_MATCHED: 1, EXCLUDED_WRONG_PURPOSE: 1}
+
+
+def test_magicbricks_404_is_a_no_match_not_an_error():
+    p = MagicbricksProvider(KEY, client=client(lambda r: httpx.Response(404, json={"success": False})))
+    r = run(p.search(SearchCriteria(location="Mumbai")))
+    assert r.listings == () and r.notes
+
+
+def test_missing_key_is_a_config_error_and_nothing_is_sent():
+    calls = []
+    p = MagicbricksProvider("", client=client(lambda r: calls.append(r) or httpx.Response(200)))
+    with pytest.raises(InventoryConfigError):
+        run(p.search(SearchCriteria(location="Mumbai")))
+    assert calls == []
+
+
+def test_bad_records_and_shapes_do_not_crash_or_invent():
+    p = MagicbricksProvider(
+        KEY, client=client(lambda r: httpx.Response(200, json=mb_body({"title": "no id"}, "junk")))
+    )
+    r = run(p.search(SearchCriteria(location="Mumbai")))
+    assert r.listings == () and r.excluded["unparseable_records"] == 2
+    bad = MagicbricksProvider(KEY, client=client(lambda r: httpx.Response(200, json={"x": 1})))
+    with pytest.raises(InventoryResponseError):
+        run(bad.search(SearchCriteria(location="Mumbai")))
+    notjson = MagicbricksProvider(KEY, client=client(lambda r: httpx.Response(200, text="<html>")))
+    with pytest.raises(InventoryResponseError):
+        run(notjson.search(SearchCriteria(location="Mumbai")))
+
+
+def test_auth_failure_maps_and_the_key_is_not_in_the_error():
+    p = MagicbricksProvider(KEY, client=client(lambda r: httpx.Response(401, json={"error": KEY})))
+    with pytest.raises(InventoryAuthError) as exc:
+        run(p.search(SearchCriteria(location="Mumbai")))
+    assert KEY not in str(exc.value)
+    p500 = MagicbricksProvider(
+        KEY, client=client(lambda r: httpx.Response(500, json={"error": f"bad {KEY}"}))
+    )
+    with pytest.raises(InventoryAPIError) as exc2:
+        run(p500.search(SearchCriteria(location="Mumbai")))
+    assert KEY not in str(exc2.value)
+    assert KEY not in repr(p)
+
+
+def test_possession_parser_reads_only_the_documented_pattern():
+    assert possession_from_magicbricks("Mar '27") == (2027, 3)
+    assert possession_from_magicbricks("Ready to move") is None
+    assert possession_from_magicbricks("Mar 2027") is None
+    assert possession_from_magicbricks(None) is None
+
+
+# ------------------------------------------------------------------ NoBroker
+
+NB_RENT = {
+    "id": "8aa9b8499ca4c64b019ca739be6651a5",
+    "url": "https://www.nobroker.in/property/x/detail",
+    "title": "1 BHK Flat In Raghu Nivas for Rent In Arekere",
+    "kind": "RENT", "type": "1 BHK", "rent": 16000, "price": None, "bathrooms": 1,
+    "balconies": 0, "floor": 1, "total_floors": 4, "furnishing": "Semi",
+    "society": "Raghu Nivas", "locality": "Arekere", "city": "bangalore",
+    "latitude": 12.9716, "longitude": 77.5946, "size_sqft": 450,
+}
+
+
+def nb_body(*records):
+    return {"total": 506, "page": 1, "count": len(records), "next_page": 2,
+            "results": list(records), "cached": False, "credits_used": 1}
+
+
+def test_nobroker_sale_search_is_refused_until_the_buy_value_is_set():
+    calls = []
+    p = NoBrokerProvider(KEY, client=client(lambda r: calls.append(r) or httpx.Response(200)))
+    with pytest.raises(InventoryConfigError) as exc:
+        run(p.search(SearchCriteria(location="Bangalore")))
+    assert "NOBROKER_SALE_KIND" in str(exc.value) and calls == []
+
+
+def test_nobroker_never_shows_rent_records_as_homes_for_sale():
+    sale = dict(NB_RENT, id="s1", kind="SELL", rent=None, price=9500000,
+                title="2 BHK Flat for Sale", type="2 BHK", locality="Whitefield")
+    seen = {}
+
+    def handler(request):
+        seen.update(dict(request.url.params))
+        return httpx.Response(200, json=nb_body(NB_RENT, sale))
+
+    p = NoBrokerProvider(KEY, sale_kind="SELL", client=client(handler))
+    r = run(p.search(SearchCriteria(location="Bangalore")))
+    assert seen == {"city": "bangalore", "kind": "SELL"}
+    (item,) = r.listings
+    assert item.ref.external_id == "s1" and item.price == Decimal(9500000)
+    assert item.bedrooms == 2 and item.area_text == "450 sq ft"
+    assert r.excluded == {EXCLUDED_WRONG_PURPOSE: 1}
+
+
+def test_nobroker_filters_the_place_locally_because_the_param_is_unknown():
+    sale = dict(NB_RENT, id="s1", kind="SELL", price=9500000, locality="Whitefield")
+    away = dict(sale, id="s2", locality="Arekere")
+    p = NoBrokerProvider(
+        KEY, sale_kind="SELL", client=client(lambda r: httpx.Response(200, json=nb_body(sale, away)))
+    )
+    r = run(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+    assert [l.ref.external_id for l in r.listings] == ["s1"]
+    assert r.excluded == {EXCLUDED_LOCALITY_NOT_MATCHED: 1}
+
+
+# ---------------------------------------------------------------- Square Yards
+
+SY_ITEM = {
+    "id": 9306882, "url": "https://www.squareyards.com/x/9306882",
+    "title": "2 BHK Apartment For Sale in Ashford Royale", "listing_type": "sale",
+    "price": 18200000, "price_display": "₹ 1.82 Cr", "currency": "INR",
+    "unit_type": "2 BHK", "bedrooms": 2, "bathrooms": 2, "area": 650,
+    "area_unit": "sqft", "property_type": "Apartment", "city": "Mumbai",
+    "locality": "Nahur", "locality_id": 2823,
+}
+
+
+def sy_body(*items, has_more=True):
+    return {"success": True,
+            "data": {"items": list(items), "page": 1, "per_page": 25, "total": 7838,
+                     "has_more": has_more},
+            "meta": {"endpoint_family": "search", "billable": True}}
+
+
+def test_squareyards_uses_its_own_header_and_documented_params():
+    seen = {}
+
+    def handler(request):
+        seen["key"] = request.headers.get("x-api-key")
+        seen["params"] = dict(request.url.params)
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json=sy_body(SY_ITEM))
+
+    p = SquareYardsProvider(KEY, client=client(handler))
+    r = run(p.search(SearchCriteria(location="Nahur, Mumbai", configuration="2 BHK",
+                                    min_budget=Decimal(10000000), max_budget=Decimal(20000000))))
+    assert seen["key"] == KEY and KEY not in seen["url"]
+    assert seen["url"].startswith("https://scrappa.co/api/squareyards/v1/search?")
+    assert seen["params"] == {"city": "Mumbai", "category": "buy", "bedrooms": "2",
+                              "min_price": "10000000", "max_price": "20000000"}
+    (item,) = r.listings
+    assert item.ref.key == "scrappa_squareyards:property:9306882"
+    assert item.price == Decimal(18200000) and item.area_text == "650 sqft"
+    assert r.upstream_total == 7838 and r.upstream_next_page == 2
+    assert r.credits_used is None  # the page states no per-call credit
+
+
+def test_squareyards_no_more_pages_and_rent_records():
+    rent = dict(SY_ITEM, id=2, listing_type="rent")
+    p = SquareYardsProvider(
+        KEY, client=client(lambda r: httpx.Response(200, json=sy_body(SY_ITEM, rent, has_more=False)))
+    )
+    r = run(p.search(SearchCriteria(location="Mumbai")))
+    assert r.upstream_next_page is None and len(r.listings) == 1
+    assert r.excluded == {EXCLUDED_WRONG_PURPOSE: 1}
+
+
+def test_squareyards_404_is_an_error_not_a_no_match():
+    p = SquareYardsProvider(KEY, client=client(lambda r: httpx.Response(404, json={"error": "x"})))
+    with pytest.raises(InventoryAPIError):
+        run(p.search(SearchCriteria(location="Mumbai")))
+
+
+def test_squareyards_bad_shape_is_a_response_error():
+    p = SquareYardsProvider(KEY, client=client(lambda r: httpx.Response(200, json={"success": True})))
+    with pytest.raises(InventoryResponseError):
+        run(p.search(SearchCriteria(location="Mumbai")))
+
+
+# ------------------------------------------------------------------- shared
+
+def test_locality_match_uses_squashed_names_and_unknown_never_matches():
+    assert locality_matches("Whitefield", "Whitefield, Bangalore")
+    assert locality_matches(None, None)
+    assert not locality_matches("Whitefield", "Arekere")
+    assert not locality_matches("Whitefield", None)
+
+
+def test_registry_marks_documentation_verified_but_not_approved():
+    for key in ("magicbricks", "nobroker", "squareyards"):
+        spec = PROVIDER_SPECS[key]
+        assert spec.adapter_verified and spec.compliance is ComplianceStatus.DOCUMENTATION_VERIFIED
+    assert not PROVIDER_SPECS["housing"].adapter_verified
+
+
+def test_all_new_providers_are_off_by_default():
+    assert not config.PROVIDER_MAGICBRICKS_ENABLED
+    assert not config.PROVIDER_NOBROKER_ENABLED
+    assert not config.PROVIDER_SQUAREYARDS_ENABLED
+
+
+def test_building_the_real_adapters_through_the_executor_factories(monkeypatch):
+    from backend.orchestrator.services import tool_executor as te
+
+    monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_NOBROKER_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_SQUAREYARDS_ENABLED", True)
+    monkeypatch.setattr(config, "APISH_API_KEY", KEY)
+    monkeypatch.setattr(config, "SCRAPPA_API_KEY", "")
+    providers = build_providers({
+        "99acres": te._create_live_provider,
+        "magicbricks": te._create_magicbricks_provider,
+        "nobroker": te._create_nobroker_provider,
+        "squareyards": te._create_squareyards_provider,
+    })
+    assert isinstance(providers["magicbricks"], MagicbricksProvider)
+    assert isinstance(providers["nobroker"], NoBrokerProvider)
+    assert isinstance(providers["squareyards"], SquareYardsProvider)
+    assert KEY not in repr(providers["magicbricks"])
+    # No Scrappa key: it reports not configured instead of calling out.
+    with pytest.raises(InventoryConfigError):
+        run(providers["squareyards"].search(SearchCriteria(location="Mumbai")))

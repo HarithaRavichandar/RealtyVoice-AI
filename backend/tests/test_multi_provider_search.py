@@ -239,9 +239,13 @@ def test_only_99acres_is_enabled_by_default_and_others_are_stubs():
     assert enabled_keys() == ["99acres"]
     spec = PROVIDER_SPECS["99acres"]
     assert spec.adapter_verified and spec.compliance is ComplianceStatus.COMMERCIAL_PERMISSION_PENDING
-    for key in ("magicbricks", "housing", "nobroker", "squareyards"):
-        assert not PROVIDER_SPECS[key].adapter_verified
-        assert PROVIDER_SPECS[key].compliance is ComplianceStatus.NOT_REVIEWED
+    # Housing.com has no adapter (its provider page was paused when checked).
+    assert not PROVIDER_SPECS["housing"].adapter_verified
+    assert PROVIDER_SPECS["housing"].compliance is ComplianceStatus.NOT_REVIEWED
+    # The other three have adapters built from documentation only.
+    for key in ("magicbricks", "nobroker", "squareyards"):
+        assert PROVIDER_SPECS[key].adapter_verified
+        assert PROVIDER_SPECS[key].compliance is ComplianceStatus.DOCUMENTATION_VERIFIED
 
 
 def test_no_provider_is_marked_production_approved_without_evidence():
@@ -250,11 +254,11 @@ def test_no_provider_is_marked_production_approved_without_evidence():
 
 
 def test_enabled_stub_reports_not_configured_and_never_returns_data(monkeypatch):
-    monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_HOUSING_ENABLED", True)
     providers = build_providers({"99acres": lambda: provider("a", "A", [listing("a", "A", "1")])})
-    assert isinstance(providers["magicbricks"], StubProvider)
+    assert isinstance(providers["housing"], StubProvider)
     out = run(make(providers).search("c1", CRIT, request_id="r1"))
-    assert out.outcomes["magicbricks"].status == "not_configured"
+    assert out.outcomes["housing"].status == "not_configured"
     assert [l.source_label for l in out.listings] == ["A"]
 
 
@@ -320,7 +324,7 @@ def two_portals(monkeypatch, chat):  # noqa: F811
     monkeypatch.setattr(config, "PROPERTY_SEARCH_MODE", "live")
     monkeypatch.setattr(config, "LIVE_CREDITS_PER_CONVERSATION", 5)
     monkeypatch.setattr(config, "LIVE_CACHE_TTL_SECONDS", 0)
-    monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", True)  # a stub
+    monkeypatch.setattr(config, "PROVIDER_HOUSING_ENABLED", True)  # a stub
     monkeypatch.setattr(tool_executor, "_live_configured", lambda: True)
     from backend.services.inventory.normalize import APISH_SOURCE, APISH_SOURCE_LABEL
 
@@ -334,11 +338,11 @@ def test_agent_reports_partial_coverage_and_labels_the_source(two_portals, chat)
     sid = chat.new_session()
     r = chat.turn(sid, "Find a 2 BHK in Whitefield",
                   tool("search_live_properties", {"location": "Whitefield"}),
-                  say("One 99acres listing; Magicbricks could not be searched."))
+                  say("One 99acres listing; Housing.com could not be searched."))
     payload = chat.tool_payloads(key="multi_provider")[0]
     by_portal = {p["portal"]: p for p in payload["providers"]}
     assert by_portal["99acres"]["status"] == "ok" and by_portal["99acres"]["listings"] == 1
-    assert by_portal["Magicbricks"]["status"] == "not_configured"
+    assert by_portal["Housing.com"]["status"] == "not_configured"
     assert payload["partial"] is True and payload["fallback_used"] is False
     assert [c["listing_id"] for c in r["live_listings"]] == ["L1"]
     assert "99acres" in r["live_listings"][0]["source"]
