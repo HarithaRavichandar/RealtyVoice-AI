@@ -214,6 +214,14 @@ class SearchLivePropertiesRequest(BaseModel):
     possession_before: Optional[date] = Field(
         default=None, description="Desired possession date"
     )
+    page: int = Field(
+        default=1, ge=1, le=2,
+        description=(
+            "Leave at 1. Use 2 ONLY when the customer asks to see more results "
+            "of the search just shown, with the same criteria. Allowed once per "
+            "conversation and uses another credit."
+        ),
+    )
 
     _decimal = field_validator("min_budget", "max_budget", mode="before")(_ensure_decimal)
     _no_ws_location = field_validator("location", mode="before")(_reject_whitespace)

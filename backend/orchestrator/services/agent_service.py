@@ -348,6 +348,13 @@ LIVE LISTINGS (search_live_properties):
     made. Never say there are no listings because a call failed, and
     never fall back to search_properties without the customer asking.
 
+52b. A live search returns one page. If the result says
+    "more_pages_available" and the customer asks to see more results of
+    the same search, call search_live_properties again with the same
+    criteria and page 2. Never do this on your own, never use page 2 for a
+    new search, and it works once per conversation and uses another
+    credit. Mention this option only if the customer seems to want more.
+
 52a. When the live result has "providers", several portals were
     searched. Name the portal of every listing you mention. If "partial"
     is true, or any provider shows an error or status other than ok or
@@ -529,6 +536,16 @@ _TOOL_ERROR_HINTS: dict[str, str] = {
         "the customer plainly that you cannot look up amenities for that "
         "exact place, and offer to try the wider area or city name instead. "
         "Do not estimate or invent amenities, distances or travel times."
+    ),
+    "live_more_pages_limit": (
+        "The one extra page of live results for this conversation has "
+        "already been used. Do not retry. Tell the customer that is all the "
+        "live results available in this conversation, and offer to narrow "
+        "the search (area, budget or bedrooms) using what is already shown."
+    ),
+    "live_page_without_search": (
+        "No live search has been run in this conversation yet. Run a normal "
+        "search with page 1 first."
     ),
     "demo_inventory_disabled": (
         "Sample (demonstration) properties are switched off for this "

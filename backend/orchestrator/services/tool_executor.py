@@ -135,13 +135,14 @@ def _apply_saved_to_live_request(
     carried over.
     """
     as_search = SearchPropertiesRequest.model_validate(
-        request.model_dump(exclude_unset=True)
+        request.model_dump(exclude_unset=True, exclude={"page"})
     )
     final, applied = _apply_saved_requirements(session, conversation_id, as_search)
     applied.pop("availability", None)
     if not applied:
         return request, {}
     merged = final.model_dump(exclude_none=True, exclude={"availability"})
+    merged["page"] = request.page
     return SearchLivePropertiesRequest.model_validate(merged), applied
 
 
@@ -895,6 +896,8 @@ def format_live_outcome(
             "items": items,
             "excluded": result.get("excluded") or {},
             "upstream_total": result.get("upstream_total"),
+            "page": result.get("upstream_page"),
+            "more_pages_available": result.get("upstream_next_page") is not None,
             "matched_locality": result.get("matched_locality"),
             "fetched_at": result.get("fetched_at"),
             "served_from_provider_cache": result.get("cached"),
@@ -920,6 +923,32 @@ def _live_cache():
     if _LIVE_CACHE is None or _LIVE_CACHE_TTL != ttl:
         _LIVE_CACHE, _LIVE_CACHE_TTL = LiveResultCache(ttl), ttl
     return _LIVE_CACHE
+
+
+def _refuse_extra_page(session: Session, conversation_id: int) -> Optional[Dict[str, Any]]:
+    """One "show more" page per conversation, and only after a first search."""
+    from backend.models.message import Message as MessageModel
+
+    rows = (
+        session.query(MessageModel.tool_arguments, MessageModel.tool_status)
+        .filter(
+            MessageModel.conversation_id == conversation_id,
+            MessageModel.tool_name == "search_live_properties",
+        )
+        .all()
+    )
+    searched = [(args or {}) for args, _status in rows]
+    if not searched:
+        return {
+            "error": "live_page_without_search",
+            "message": "Run a first live search before asking for more results.",
+        }
+    if any(int(a.get("page", 1) or 1) > 1 for a in searched):
+        return {
+            "error": "live_more_pages_limit",
+            "message": "Only one extra page of results is allowed per conversation.",
+        }
+    return None
 
 
 async def execute_search_live_properties(
@@ -960,6 +989,10 @@ async def execute_search_live_properties(
             "error": "live_search_disabled",
             "message": "Live listing search is turned off.",
         }
+    if int(criteria.get("page", 1) or 1) > 1:
+        refusal = _refuse_extra_page(session, conversation_id)
+        if refusal:
+            return {"tool": tool, "inventory": "live", "fallback_used": False, **refusal}
     from backend.services.inventory.provider_registry import enabled_keys
 
     keys = enabled_keys()

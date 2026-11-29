@@ -38,6 +38,7 @@ def cache_key(source: str, criteria: SearchCriteria) -> Hashable:
         criteria.min_budget,
         criteria.max_budget,
         criteria.possession_before,
+        criteria.page,
     )
 
 

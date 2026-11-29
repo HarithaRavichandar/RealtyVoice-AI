@@ -5,8 +5,10 @@ Contract used (from the API.SH documentation and a real response):
 
 * ``GET {base}/search`` with the key in the ``x-api-key`` header.
 * Parameters sent here: ``purpose``, ``city``, ``location``, ``type``,
-  ``bedrooms``, ``budget_min``, ``budget_max``. Nothing else.
-* Never sent: ``page``, ``fresh``, ``raw``, ``fields``, ``url`` and the other
+  ``bedrooms``, ``budget_min``, ``budget_max``, and ``page`` only when it is
+  greater than 1 (the documented use of ``next_page``; a customer-requested
+  "show more", at most once per conversation, one credit like any search).
+* Never sent: ``fresh``, ``raw``, ``fields``, ``url`` and the other
   filters. Their cost and behaviour are not documented to us, so they are not
   used. One search is one call, with no retries.
 * Errors return ``{"success": false, "error": "..."}`` with an HTTP status; a
@@ -187,6 +189,8 @@ class ApishPropertyProvider(PropertyProvider):
             params["budget_min"] = str(int(Decimal(criteria.min_budget).to_integral_value(ROUND_FLOOR)))
         if criteria.max_budget is not None:
             params["budget_max"] = str(int(Decimal(criteria.max_budget).to_integral_value(ROUND_CEILING)))
+        if getattr(criteria, "page", 1) and criteria.page > 1:
+            params["page"] = str(int(criteria.page))
         return params
 
     # ------------------------------------------------------------------

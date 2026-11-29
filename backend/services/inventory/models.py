@@ -63,6 +63,8 @@ class SearchCriteria:
     min_budget: Optional[Decimal] = None
     max_budget: Optional[Decimal] = None
     possession_before: Optional[date] = None
+    # 1 = the first page. 2 is used only for a customer-requested "show more".
+    page: int = 1
 
 
 @dataclass(frozen=True)

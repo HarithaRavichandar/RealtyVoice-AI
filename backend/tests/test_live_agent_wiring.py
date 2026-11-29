@@ -189,8 +189,11 @@ def test_schema_requires_location_and_rejects_extras():
         SearchLivePropertiesRequest()
     with pytest.raises(ValidationError):
         SearchLivePropertiesRequest(location="   ")
-    with pytest.raises(ValidationError):
-        SearchLivePropertiesRequest(location="Whitefield", page=2)
+    for bad_page in (0, 3):
+        with pytest.raises(ValidationError):
+            SearchLivePropertiesRequest(location="Whitefield", page=bad_page)
+    assert SearchLivePropertiesRequest(location="Whitefield").page == 1
+    assert SearchLivePropertiesRequest(location="Whitefield", page=2).page == 2
     with pytest.raises(ValidationError):
         SearchLivePropertiesRequest(location="Whitefield", fresh=True)
     with pytest.raises(ValidationError):
