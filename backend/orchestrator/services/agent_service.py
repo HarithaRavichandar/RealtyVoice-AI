@@ -683,7 +683,14 @@ async def _chat_with_retry(
 
             wait = _retry_wait(exc)
             if wait is None or waited + wait > _MAX_TOTAL_RETRY_WAIT:
-                raise  # asked to wait longer than is reasonable inside a turn
+                # Asked to wait longer than is reasonable inside a turn. Say how
+                # long, so an operator can tell a per-minute limit from a daily one.
+                logger.warning(
+                    "Provider error (%s) not retried: it asked for a wait of %s seconds",
+                    error_type,
+                    getattr(exc, "retry_after", None),
+                )
+                raise
 
             logger.warning(
                 "Transient provider error (%s), retrying in %.1fs (retry %d of %d)…",
