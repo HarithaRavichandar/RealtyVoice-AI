@@ -70,7 +70,7 @@ from .validation import bedrooms_from_configuration, documented_type
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://api.api.sh/99acres/v1"
-DEFAULT_TIMEOUT_SECONDS = 15.0
+DEFAULT_TIMEOUT_SECONDS = 120.0
 
 # Cities named in the API.SH documentation for the ``city`` parameter. The
 # list there is introduced with "e.g.", so other cities may work but are not

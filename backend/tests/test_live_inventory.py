@@ -379,6 +379,21 @@ async def test_http_404_is_no_results_with_credit_left_to_the_caller():
 
 
 @pytest.mark.asyncio
+async def test_http_200_with_empty_results_is_no_results_not_an_error():
+    # API.SH does not say whether a no-match search can be a 200 with an empty
+    # list as well as a 404; both must read as "no results".
+    provider = _provider(_ok({"success": True, "results": [], "credits_used": 1}))
+    result = await provider.search(WHITEFIELD)
+    assert result.listings == () and result.credits_used == 1
+
+
+def test_default_timeout_follows_the_documented_recommendation():
+    from backend.services.inventory.apish_provider import DEFAULT_TIMEOUT_SECONDS
+
+    assert DEFAULT_TIMEOUT_SECONDS >= 120
+
+
+@pytest.mark.asyncio
 async def test_timeout_and_network_errors():
     def timeout(request):
         raise httpx.ReadTimeout("slow", request=request)

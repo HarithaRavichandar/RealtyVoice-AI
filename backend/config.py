@@ -168,7 +168,7 @@ APISH_BASE_URL = os.getenv(
     "APISH_BASE_URL",
     "https://api.api.sh/99acres/v1",
 ).rstrip("/")
-APISH_TIMEOUT_SECONDS = _positive_int_env("APISH_TIMEOUT_SECONDS", 15)
+APISH_TIMEOUT_SECONDS = _positive_int_env("APISH_TIMEOUT_SECONDS", 120)
 # Initial policy: 3 credits per conversation, subject to confirmation against
 # the API.SH plan. 0 disables live searches.
 
