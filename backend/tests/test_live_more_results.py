@@ -62,3 +62,17 @@ def test_extra_page_still_counts_against_the_conversation_credit_cap(chat, live_
     chat.turn(sid, "show me more", tool("search_live_properties", {**args, "page": 2}), say("Limit."))
     assert [c.page for c in provider.calls] == [1]
     assert chat.tool_payloads(key="live_credit_limit_reached")
+
+
+def test_price_display_is_formatted_in_code_and_raw_rupees_are_not_sent():
+    from backend.orchestrator.services.tool_executor import _live_item, format_inr
+
+    assert format_inr(15600000) == "\u20b91.56 Cr"
+    assert format_inr(14600000) == "\u20b91.46 Cr"
+    assert format_inr(10000000) == "\u20b91 Cr"
+    assert format_inr(4500000) == "\u20b945 lakh"
+    assert format_inr(85000) == "\u20b985,000"
+    assert format_inr(None) is None and format_inr(0) is None and format_inr(True) is None
+    item = _live_item({"ref": {"external_id": "1"}, "price": 15600000, "price_max": 16170000})
+    assert item["price_display"] == "\u20b91.56 Cr to \u20b91.62 Cr"
+    assert "price" not in item and "price_max" not in item

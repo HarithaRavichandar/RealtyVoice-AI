@@ -355,6 +355,10 @@ LIVE LISTINGS (search_live_properties):
     new search, and it works once per conversation and uses another
     credit. Mention this option only if the customer seems to want more.
 
+52c. For a live listing, quote its "price_display" exactly as given
+    (for example "\u20b91.56 Cr to \u20b91.62 Cr"). Never convert, scale or
+    recalculate rupee amounts yourself.
+
 52a. When the live result has "providers", several portals were
     searched. Name the portal of every listing you mention. If "partial"
     is true, or any provider shows an error or status other than ok or

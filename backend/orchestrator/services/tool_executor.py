@@ -826,6 +826,29 @@ def _create_squareyards_provider():
     )
 
 
+def format_inr(value: Any) -> Optional[str]:
+    """Rupees in the Indian way: 15600000 -> "1.56 Cr", 4500000 -> "45 lakh".
+
+    Done here so the model never converts rupees itself (it once turned
+    1.56 Cr into 15.56 cr). Anything that is not a positive number is None.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    if value >= 10_000_000:
+        return f"\u20b9{value / 10_000_000:.2f}".rstrip("0").rstrip(".") + " Cr"
+    if value >= 100_000:
+        return f"\u20b9{value / 100_000:.2f}".rstrip("0").rstrip(".") + " lakh"
+    return f"\u20b9{int(value):,}"
+
+
+def _price_display(listing: Dict[str, Any]) -> Optional[str]:
+    low = format_inr(listing.get("price"))
+    high = format_inr(listing.get("price_max"))
+    if low and high and low != high:
+        return f"{low} to {high}"
+    return low or high
+
+
 def _live_item(listing: Dict[str, Any]) -> Dict[str, Any]:
     """A compact, source-labelled view of one live listing for the model."""
     ref = listing.get("ref") or {}
@@ -836,9 +859,9 @@ def _live_item(listing: Dict[str, Any]) -> Dict[str, Any]:
         "source": listing.get("source_label"),
         "title": listing.get("title"),
         "url": listing.get("url"),
-        "price": listing.get("price"),
-        "price_max": listing.get("price_max"),
-        "price_text": listing.get("price_text"),
+        # Quote this exactly. The raw rupee amounts are not sent, so the model
+        # has nothing to convert (and mis-convert).
+        "price_display": _price_display(listing),
         "price_per_sqft": listing.get("price_per_sqft"),
         "property_type_text": listing.get("property_type_text"),
         "bedrooms": listing.get("bedrooms"),
