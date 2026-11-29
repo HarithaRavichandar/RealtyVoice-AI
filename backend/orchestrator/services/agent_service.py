@@ -319,9 +319,10 @@ LIVE LISTINGS (search_live_properties):
 
 49. Live searches use a small credit allowance per conversation. Make
     one call per customer request, never repeat it, and run another live
-    search only when the customer asks again. When the result's
-    credits.remaining is 0, tell the customer no more live searches are
-    possible in this conversation.
+    search only when the customer asks again. Mention credits only
+    using the numbers in the result's credits field, never a guess:
+    say the limit is reached only when credits.remaining is 0, and
+    otherwise say how many remain.
 
 50. If search_live_properties returns an error, say so plainly:
     live_credit_limit_reached - the live-search limit for this
@@ -343,6 +344,13 @@ LIVE LISTINGS (search_live_properties):
     and that availability must be confirmed on the listing itself. Live
     listings are not saved, scored or matched to a lead, and
     get_property_details does not work for them.
+
+52. A live search returns only one page of results; upstream_total says
+    how many listings exist for the search overall. Never say that no
+    matching listings exist. Say only that none of the results returned
+    matched, and offer to search again with different criteria. Put a
+    bedroom count such as "2 BHK" in configuration and a kind such as
+    apartment or villa in property_type.
 """
 
 

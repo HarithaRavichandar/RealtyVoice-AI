@@ -197,6 +197,22 @@ def test_schema_requires_location_and_rejects_extras():
         SearchLivePropertiesRequest(location="Whitefield", availability="Ready to Move")
 
 
+@pytest.mark.parametrize("wording", ["2 BHK", "2BHK", " 3 bhk ", "2-BHK"])
+def test_bhk_in_property_type_is_moved_to_configuration(wording):
+    request = SearchLivePropertiesRequest(location="Whitefield", property_type=wording)
+    assert request.property_type is None
+    assert request.configuration == wording.strip()
+
+
+def test_real_property_type_and_explicit_configuration_are_untouched():
+    request = SearchLivePropertiesRequest(
+        location="Whitefield", property_type="apartment", configuration="3 BHK")
+    assert (request.property_type, request.configuration) == ("apartment", "3 BHK")
+    both = SearchLivePropertiesRequest(
+        location="Whitefield", property_type="2 BHK", configuration="3 BHK")
+    assert (both.property_type, both.configuration) == (None, "3 BHK")
+
+
 def test_schema_budget_rules():
     ok = SearchLivePropertiesRequest(location="Whitefield", min_budget="5000000", max_budget="9000000")
     assert ok.min_budget == 5000000
@@ -224,6 +240,13 @@ def test_schema_budget_rules():
 def test_prompt_contains_live_rules(fragment):
     squash = lambda text: " ".join(text.split())  # noqa: E731
     assert squash(fragment) in squash(SYSTEM_PROMPT)
+
+
+def test_prompt_credit_and_one_page_wording():
+    squash = " ".join(SYSTEM_PROMPT.split())
+    assert "never a guess" in squash
+    assert "Never say that no matching listings exist" in squash
+    assert "configuration" in squash and "property_type" in squash
 
 
 def test_prompt_keeps_earlier_rules():
@@ -661,6 +684,32 @@ async def test_saved_budget_applies_to_live_search_and_is_reported(dbsession, co
     assert {k: Decimal(str(v)) for k, v in data["applied_defaults"].items()} == {
         "max_budget": Decimal(1000)}
     assert data["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_bhk_misplaced_in_property_type_is_still_checked_locally(dbsession, conversation, live):
+    """Regression: a 4 BHK and a 3 BHK listing must not pass a 2 BHK search."""
+    from backend.services.inventory import NormalizedProperty, SourceRef
+    from backend.services.inventory.models import RecordKind
+
+    def listing(external_id, bedrooms):
+        return NormalizedProperty(
+            ref=SourceRef(APISH_SOURCE, RecordKind.PROPERTY, external_id),
+            inventory=Inventory.LIVE, source_label=APISH_SOURCE_LABEL,
+            title=f"{bedrooms} BHK", bedrooms=bedrooms)
+
+    mock = live.use(MockPropertyProvider(ProviderResult(
+        source=APISH_SOURCE, inventory=Inventory.LIVE, credits_used=1,
+        listings=(listing("1", 4), listing("2", 3), listing("3", 2)))))
+    result = await run_turn(
+        dbsession, conversation,
+        [tool_turn(live_call({"location": "Whitefield, Bangalore", "property_type": "2 BHK"})), final()],
+    )
+    data = one_result(result)
+    assert mock.calls[0].configuration == "2 BHK" and mock.calls[0].property_type is None
+    assert [i["listing_id"] for i in data["items"]] == ["3"]
+    assert data["excluded"]["bedrooms_mismatch"] == 2
+    assert data["items"][0]["checks"]["bedrooms"] == "match"
 
 
 # ---------------------------------------------------------------------------

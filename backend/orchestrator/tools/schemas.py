@@ -9,6 +9,7 @@ existing CustomerRequirements model.
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from decimal import Decimal
 from re import fullmatch
@@ -179,6 +180,9 @@ class SearchPropertiesRequest(BaseModel):
         return self
 
 
+_BHK_WORDING = re.compile(r"^\s*\d+\s*[-\u2011\u2013\u2014 ]?\s*bhk\s*$", re.IGNORECASE)
+
+
 # ---------------------------------------------------------------------------
 # 1b. SearchLivePropertiesRequest
 # ---------------------------------------------------------------------------
@@ -197,9 +201,13 @@ class SearchLivePropertiesRequest(BaseModel):
         ...,
         description="Area or city to search, e.g. 'Whitefield, Bangalore'",
     )
-    property_type: Optional[str] = Field(default=None)
+    property_type: Optional[str] = Field(
+        default=None,
+        description="Kind of property: apartment, villa, independent house, plot, ...",
+    )
     configuration: Optional[str] = Field(
-        default=None, description="Bedroom configuration, e.g. '2 BHK'"
+        default=None,
+        description="Bedroom count such as '2 BHK' (not a property type)",
     )
     min_budget: Optional[Decimal] = Field(default=None, description="Lower price bound")
     max_budget: Optional[Decimal] = Field(default=None, description="Upper price bound")
@@ -211,6 +219,19 @@ class SearchLivePropertiesRequest(BaseModel):
     _no_ws_location = field_validator("location", mode="before")(_reject_whitespace)
     _no_ws_property_type = field_validator("property_type", mode="before")(_reject_whitespace)
     _no_ws_configuration = field_validator("configuration", mode="before")(_reject_whitespace)
+
+    @model_validator(mode="after")
+    def _bedrooms_belong_in_configuration(self) -> "SearchLivePropertiesRequest":
+        """A bedroom count such as "2 BHK" is a configuration, not a type.
+
+        Models sometimes put it in property_type. Left there it would drop
+        the bedrooms filter and the local bedroom check, so it is moved.
+        """
+        if self.property_type and _BHK_WORDING.match(self.property_type):
+            if self.configuration is None:
+                self.configuration = self.property_type.strip()
+            self.property_type = None
+        return self
 
     @model_validator(mode="after")
     def _budget_checks(self) -> "SearchLivePropertiesRequest":

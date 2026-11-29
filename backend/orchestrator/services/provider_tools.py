@@ -22,7 +22,9 @@ TOOL_DESCRIPTIONS = {
         "uses one credit from a small per-conversation allowance, so never "
         "call it twice for the same request and never call it "
         "speculatively. Results are separate from the demo dataset and "
-        "must always be labelled with their source."
+        "must always be labelled with their source. Put a bedroom count "
+        "such as '2 BHK' in configuration and a kind such as apartment or "
+        "villa in property_type."
     ),
     "get_property_details": (
         "Retrieve the full details of a specific property using its "
