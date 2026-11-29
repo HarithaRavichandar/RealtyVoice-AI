@@ -337,8 +337,8 @@ LIVE LISTINGS (search_live_properties):
 51. Describe a live listing only with the fields in its item. Never
     invent a price, availability, possession date, floor, amenities,
     advertiser or contact detail. Quote possession_text as given. Where
-    a check says "unknown" or "not_requested", say it could not be
-    confirmed. If "excluded" shows listings held out (for example
+    a check says "unknown", say it could not be confirmed. Checks the
+    customer did not ask for are left out. If "excluded" shows listings held out (for example
     budget_unknown: listings with no price) or removed for not matching,
     mention that briefly. Say the results were fetched at "fetched_at"
     and that availability must be confirmed on the listing itself. Live
@@ -567,6 +567,26 @@ _RETRYABLE_PROVIDER_ERRORS = (
 # Delay in seconds before a single retry on transient provider errors.
 _PROVIDER_RETRY_DELAY = 2.0
 
+# A rate-limited provider says how long to wait. Wait that long (plus a small
+# margin) when it is reasonable; give up at once when it is not. Retrying only
+# repeats the model call - tools that already ran are never run again.
+_MAX_RETRY_WAIT = 30.0
+_RETRY_MARGIN = 0.5
+
+
+def _retry_wait(exc: Exception) -> float | None:
+    """Seconds to wait before retrying, or None when waiting is not worth it."""
+    asked = getattr(exc, "retry_after", None)
+    try:
+        asked_seconds = float(asked) if asked is not None else None
+    except (TypeError, ValueError):
+        asked_seconds = None
+    if asked_seconds is None:
+        return _PROVIDER_RETRY_DELAY
+    if asked_seconds > _MAX_RETRY_WAIT:
+        return None
+    return max(_PROVIDER_RETRY_DELAY, asked_seconds + _RETRY_MARGIN)
+
 
 async def _chat_with_retry(
     provider: BaseLLMProvider,
@@ -592,13 +612,17 @@ async def _chat_with_retry(
 
             last_error = exc
 
+            wait = _retry_wait(exc)
+            if wait is None:
+                raise  # asked to wait longer than is reasonable inside a turn
+
             if attempt < max_retries:
                 logger.warning(
                     "Transient provider error (%s), retrying in %.1fs…",
                     error_type,
-                    _PROVIDER_RETRY_DELAY,
+                    wait,
                 )
-                await asyncio.sleep(_PROVIDER_RETRY_DELAY)
+                await asyncio.sleep(wait)
 
     # All retries exhausted.
     raise last_error  # type: ignore[misc]
@@ -810,11 +834,19 @@ async def run_agent_loop(
                 )
 
                 # Send the tool result to the provider.
+                tool_content = _json_content(result)
+                # Names and sizes only; never arguments or results.
+                logger.info(
+                    "Tool %s finished (%s, %d characters sent to the model)",
+                    tool_call.function_name,
+                    "error" if result.get("error") else "ok",
+                    len(tool_content),
+                )
                 messages.append(
                     Message(
                         role=MessageRole.TOOL,
                         tool_call_id=tool_call.id,
-                        content=_json_content(result),
+                        content=tool_content,
                     )
                 )
 

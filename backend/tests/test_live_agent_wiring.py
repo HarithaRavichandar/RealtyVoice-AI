@@ -249,6 +249,12 @@ def test_prompt_credit_and_one_page_wording():
     assert "configuration" in squash and "property_type" in squash
 
 
+def test_prompt_matches_the_trimmed_checks():
+    squash = " ".join(SYSTEM_PROMPT.split())
+    assert 'a check says "unknown", say it could not be confirmed' in squash
+    assert "not_requested" not in squash.split("LIVE LISTINGS")[1]
+
+
 def test_prompt_keeps_earlier_rules():
     assert "is_synthetic" in SYSTEM_PROMPT and "Ready to Move" in SYSTEM_PROMPT
     assert "45." in SYSTEM_PROMPT and "46." in SYSTEM_PROMPT and "51." in SYSTEM_PROMPT
@@ -461,6 +467,48 @@ async def test_live_search_returns_labelled_live_results(dbsession, conversation
 
 
 @pytest.mark.asyncio
+async def test_live_results_handed_to_the_model_are_capped_and_compact(dbsession, conversation, live):
+    """The model has a hard per-request size limit, so the result stays small."""
+    from backend.services.inventory import NormalizedProperty, SourceRef
+    from backend.services.inventory.models import RecordKind
+
+    listings = tuple(
+        NormalizedProperty(
+            ref=SourceRef(APISH_SOURCE, RecordKind.PROPERTY, str(n)),
+            inventory=Inventory.LIVE, source_label=APISH_SOURCE_LABEL,
+            title=f"{n} BHK Flat", url=f"https://example.test/{n}", price=5000000 + n,
+            bedrooms=2, fetched_at="2026-11-28T08:37:03+00:00", currency="INR",
+            tags=("A", "B"), advertiser_name="Someone", balconies=2)
+        for n in range(8))
+    live.use(MockPropertyProvider(ProviderResult(
+        source=APISH_SOURCE, inventory=Inventory.LIVE, credits_used=1, listings=listings)))
+    result = await run_turn(dbsession, conversation, [tool_turn(live_call()), final()])
+    data = one_result(result)
+    assert data["total"] == 8 and data["shown"] == len(data["items"]) == 5
+    for item in data["items"]:
+        assert not {"currency", "tags", "advertiser_name", "balconies", "fetched_at"} & set(item)
+        assert item["inventory"] == "live" and item["source"] == APISH_SOURCE_LABEL
+
+
+@pytest.mark.asyncio
+async def test_fixture_listings_stay_small(dbsession, conversation, live):
+    live.use(ApishFixture().provider())
+    result = await run_turn(dbsession, conversation, [tool_turn(live_call()), final()])
+    for item in one_result(result)["items"]:
+        assert len(json.dumps(item, default=str)) < 900
+
+
+@pytest.mark.asyncio
+async def test_tool_log_line_has_name_and_size_but_no_content(dbsession, conversation, live, caplog):
+    caplog.set_level(logging.INFO)
+    live.use(ApishFixture().provider())
+    await run_turn(dbsession, conversation, [tool_turn(live_call()), final()])
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("Tool search_live"))
+    assert "search_live_properties" in line and "characters sent to the model" in line
+    assert "Whitefield" not in line and SECRET not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_live_search_records_confirmed_credit_in_ledger(dbsession, conversation, live):
     live.use(ApishFixture().provider())
     await run_turn(dbsession, conversation, [tool_turn(live_call()), final()])
@@ -625,6 +673,33 @@ async def test_unexpected_provider_exception_is_contained(dbsession, conversatio
     assert SECRET not in caplog.text and "RuntimeError" in caplog.text
     # The hold stays: a call may have been made.
     assert SqlCreditLedger(dbsession).used(str(conversation.conversation_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_model_rate_limit_after_live_search_keeps_the_result_and_one_credit(
+    dbsession, conversation, live, monkeypatch
+):
+    """The model call is retried; the paid live search is not repeated."""
+    from backend.orchestrator.providers import GroqRateLimitError
+    from backend.orchestrator.services import agent_service
+
+    waited = []
+
+    async def fake_sleep(seconds):
+        waited.append(seconds)
+
+    monkeypatch.setattr(agent_service.asyncio, "sleep", fake_sleep)
+    mock = live.use(MockPropertyProvider(ProviderResult(
+        source="mock_live", inventory=Inventory.LIVE, credits_used=1)))
+    result = await run_turn(
+        dbsession, conversation,
+        [tool_turn(live_call()), GroqRateLimitError("slow", retry_after="11"), final("Here you go.")],
+    )
+    assert result.reply == "Here you go."
+    assert len(mock.calls) == 1  # no second API.SH request
+    assert waited == [11.5]
+    assert SqlCreditLedger(dbsession).used(str(conversation.conversation_id)) == 1
+    assert len(ledger_rows(dbsession, conversation)) == 1
 
 
 @pytest.mark.asyncio

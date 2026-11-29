@@ -14,7 +14,7 @@ from ...config import (
     GROQ_MODEL,
     GROQ_TIMEOUT_SECONDS,
 )
-from .failures import FailureKind, is_quota_response
+from .failures import FailureKind, is_quota_response, retry_after_seconds
 from .base import (
     BaseLLMProvider,
     Message,
@@ -22,6 +22,16 @@ from .base import (
     ToolCall,
     ToolDefinition,
 )
+
+def _provider_error_text(response: httpx.Response, limit: int = 300) -> str:
+    """The provider's error message, shortened. Empty if there is none."""
+    try:
+        body = response.json()
+        message = body["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        return ""
+    return str(message)[:limit] if isinstance(message, str) else ""
+
 
 class GroqProviderError(RuntimeError):
     """Base exception for Groq provider failures."""
@@ -311,19 +321,24 @@ class GroqProvider(BaseLLMProvider):
         if is_quota_response(response.status_code, response.text):
             raise GroqQuotaExceededError(
                 "Groq usage quota exceeded",
-                retry_after=response.headers.get("retry-after"),
+                retry_after=retry_after_seconds(response.headers, response.text),
             )
 
         if response.status_code == 429:
             raise GroqRateLimitError(
                 "Groq API rate limit exceeded",
-                retry_after=response.headers.get("retry-after"),
+                retry_after=retry_after_seconds(response.headers, response.text),
             )
 
         if response.is_error:
+            detail = ""
+            if response.status_code == 413:
+                # "Request too large": the provider's own explanation names
+                # the model's per-request size limit. Bounded and plain text.
+                detail = f": {_provider_error_text(response)}"
             raise GroqAPIError(
                 response.status_code,
-                f"Groq API returned HTTP {response.status_code}",
+                f"Groq API returned HTTP {response.status_code}{detail}",
             )
 
         try:

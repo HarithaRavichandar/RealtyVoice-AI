@@ -14,6 +14,8 @@ cases apart instead of treating all of them as "service unavailable":
     provider_error   any other error status from the service
 """
 
+import math
+import re
 from enum import Enum
 from typing import Optional
 
@@ -32,14 +34,42 @@ class FailureKind(str, Enum):
 _QUOTA_WORDS = ("quota", "billing", "credit", "insufficient", "exceeded your", "plan limit")
 
 
+# A limit that renews within a minute (tokens or requests per minute). Such a
+# 429 is a rate limit to wait out, not an exhausted quota - even though the
+# provider's message may end with an "upgrade ... billing" link.
+_PER_MINUTE = re.compile(r"per minute|per second|\((?:tpm|rpm|rps)\)")
+_HARD_QUOTA_WORDS = ("insufficient", "credit")
+
+
 def is_quota_response(status_code: int, body_text: Optional[str]) -> bool:
     """True for HTTP 402, or a 429 whose body says a quota/credit ran out."""
     if status_code == 402:
         return True
     if status_code == 429 and body_text:
         text = body_text.lower()
+        if _PER_MINUTE.search(text) and not any(w in text for w in _HARD_QUOTA_WORDS):
+            return False
         return any(word in text for word in _QUOTA_WORDS)
     return False
+
+
+_TRY_AGAIN = re.compile(r"try again in\s+([\d.]+)\s*(ms|s)\b", re.IGNORECASE)
+
+
+def retry_after_seconds(headers, body_text: Optional[str]) -> Optional[str]:
+    """How long the provider asked us to wait, in whole seconds, as text.
+
+    The ``Retry-After`` header wins; otherwise "try again in 10.6s" in the
+    body. ``None`` when neither says.
+    """
+    header = headers.get("retry-after") if headers is not None else None
+    if header:
+        return header
+    match = _TRY_AGAIN.search(body_text or "")
+    if not match:
+        return None
+    seconds = float(match.group(1)) / (1000 if match.group(2).lower() == "ms" else 1)
+    return str(math.ceil(seconds))
 
 
 def classify(exc: BaseException) -> Optional[FailureKind]:

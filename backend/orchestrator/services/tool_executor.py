@@ -759,8 +759,9 @@ async def execute_nearby_amenities(
 # Async executor for live (API.SH / 99acres) property search
 # ---------------------------------------------------------------
 
-#: Most listings handed to the model from one live search.
-MAX_LIVE_ITEMS = 10
+#: Most listings handed to the model from one live search. Kept small: the
+#: model has a hard per-request size limit and every listing costs ~500 tokens.
+MAX_LIVE_ITEMS = 5
 
 _LIVE_ERROR_CODES = {
     "credit_limit_reached": "live_credit_limit_reached",
@@ -804,26 +805,21 @@ def _live_item(listing: Dict[str, Any]) -> Dict[str, Any]:
         "price_max": listing.get("price_max"),
         "price_text": listing.get("price_text"),
         "price_per_sqft": listing.get("price_per_sqft"),
-        "currency": listing.get("currency"),
         "property_type_text": listing.get("property_type_text"),
         "bedrooms": listing.get("bedrooms"),
         "bathrooms": listing.get("bathrooms"),
-        "balconies": listing.get("balconies"),
         "area_text": listing.get("area_text"),
         "carpet_sqft": listing.get("carpet_sqft"),
         "super_builtup_sqft": listing.get("super_builtup_sqft"),
-        "builtup_sqft": listing.get("builtup_sqft"),
         "floor": listing.get("floor"),
         "total_floors": listing.get("total_floors"),
         "furnishing": listing.get("furnishing"),
-        "transaction": listing.get("transaction"),
         "ownership": listing.get("ownership"),
         "society": listing.get("society"),
         "locality": listing.get("locality"),
         "city": listing.get("city"),
         "verified": listing.get("verified"),
         "advertiser_type": listing.get("advertiser_type"),
-        "advertiser_name": listing.get("advertiser_name"),
         "posted": listing.get("posted"),
         "updated": listing.get("updated"),
         "possession_text": listing.get("possession_text"),
@@ -833,9 +829,12 @@ def _live_item(listing: Dict[str, Any]) -> Dict[str, Any]:
             else None
         ),
         "availability_status": listing.get("availability_status"),
-        "tags": listing.get("tags") or None,
-        "fetched_at": listing.get("fetched_at"),
-        "checks": listing.get("checks") or None,
+        # Only checks that were asked for: "not_requested" says nothing.
+        "checks": {
+            name: verdict
+            for name, verdict in (listing.get("checks") or {}).items()
+            if verdict != "not_requested"
+        } or None,
     }
     return {k: v for k, v in item.items() if v is not None}
 
