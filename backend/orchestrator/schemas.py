@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from ..schemas.property_search import PropertySearchItem
@@ -72,6 +72,26 @@ class NextAction(BaseModel):
     message: Optional[str] = None
     property_ids: List[int] = Field(default_factory=list)
 
+class MatchFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    filter: str
+    requested: str
+    actual: str
+
+
+class MatchNote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str
+    message: str
+
+
+class MatchSummary(BaseModel):
+    """Why a demo property fits the search, and where it only partly fits."""
+    model_config = ConfigDict(extra="forbid")
+    matched: List[MatchFilter] = Field(default_factory=list)
+    notes: List[MatchNote] = Field(default_factory=list)
+
+
 class LiveListingCard(BaseModel):
     """One live listing shown to the customer, kept apart from demo records."""
     model_config = ConfigDict(extra="forbid")
@@ -107,4 +127,8 @@ class AgentResponse(BaseModel):
     requirements: CustomerRequirements = Field(default_factory=CustomerRequirements)
     matched_properties: List[PropertySearchItem] = Field(default_factory=list)
     live_listings: List[LiveListingCard] = Field(default_factory=list)
+    match_summaries: Dict[str, MatchSummary] = Field(
+        default_factory=dict,
+        description="Keyed by property_id as text; only for matched_properties.",
+    )
     next_action: NextAction

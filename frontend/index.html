@@ -10,7 +10,14 @@
     <!-- Header with branding and connection status -->
     <header class="header" role="banner">
         <h1>RealtyVoice AI</h1>
-        <div id="conn-status" class="status" aria-live="polite">Connecting…</div>
+        <div class="header-controls">
+            <label class="handsfree-toggle" for="handsfree-toggle"
+                   title="After each spoken reply, listen again automatically">
+                <input id="handsfree-toggle" type="checkbox" />
+                <span>Hands-free</span>
+            </label>
+            <div id="conn-status" class="status" aria-live="polite">Connecting…</div>
+        </div>
     </header>
 
     <!-- Main interactive area -->
@@ -52,10 +59,19 @@
                   aria-label="Message input"
                   aria-multiline="true"></textarea>
         <button id="send-btn" class="send-btn" type="button" disabled>Send</button>
-        <button id="mic-btn" class="mic-btn" type="button" title="Tap to speak" aria-label="Voice input">
+        <button id="mic-btn" class="mic-btn" type="button" title="Tap to speak" aria-label="Start voice input" aria-pressed="false">
             <span id="mic-icon" class="mic-icon">🎤</span>
         </button>
     </footer>
+
+    <!-- Playback controls for spoken replies -->
+    <div id="playback-controls" class="playback-controls" role="group"
+         aria-label="Spoken reply controls" hidden>
+        <span id="playback-label" class="playback-label" aria-live="polite"></span>
+        <button id="pause-btn" class="playback-btn" type="button">Pause</button>
+        <button id="replay-btn" class="playback-btn" type="button">Replay</button>
+        <button id="stop-btn" class="playback-btn" type="button">Stop</button>
+    </div>
 
     <!-- Voice status indicator -->
     <div id="voice-status" class="voice-status" aria-live="polite"></div>

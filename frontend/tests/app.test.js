@@ -122,7 +122,12 @@ vm.runInContext(
             parseMarkdown,
             splitTableRow,
             createPropertyCard,
-            createLiveListingCard
+            createLiveListingCard,
+            createMatchSection,
+            splitForSpeech,
+            voiceErrorMessage,
+            micErrorMessage,
+            formatDuration
         };
     `,
     context
@@ -132,7 +137,12 @@ const {
     parseMarkdown,
     splitTableRow,
     createPropertyCard,
-    createLiveListingCard
+    createLiveListingCard,
+    createMatchSection,
+    splitForSpeech,
+    voiceErrorMessage,
+    micErrorMessage,
+    formatDuration
 } = context.testExports;
 
 // --------------------------------------------------
@@ -441,5 +451,103 @@ describe("Live listing card", () => {
 
         assert.equal(findElements(bad, "a").length, 0);
         assert.equal(findElements(good, "a").length, 1);
+    });
+});
+
+
+describe("Voice helpers (6.1, 6.3, 6.4)", () => {
+
+    test("splits long replies into sentence segments under the limit", () => {
+        const sentence = "This is a fairly long sentence about a property in Whitefield. ";
+        const text = sentence.repeat(20);
+        const segments = splitForSpeech(text, 200);
+
+        assert.ok(segments.length > 1);
+        assert.ok(segments.every((s) => s.length <= 200));
+        assert.ok(segments.every((s) => s.endsWith(".")));
+        assert.equal(
+            segments.join(" ").replace(/\s+/g, " "),
+            text.replace(/\s+/g, " ").trim()
+        );
+    });
+
+    test("keeps a short reply as one segment and ignores empty text", () => {
+        // Arrays come from another VM realm, so compare as JSON.
+        const json = (value) => JSON.stringify(value);
+
+        assert.equal(json(splitForSpeech("Hello there. How are you?", 450)),
+            json(["Hello there. How are you?"]));
+        assert.equal(json(splitForSpeech("   ")), "[]");
+        assert.equal(json(splitForSpeech(null)), "[]");
+    });
+
+    test("splits one very long sentence without losing words", () => {
+        const text = Array.from({ length: 120 }, (_, i) => `word${i}`).join(" ");
+        const segments = splitForSpeech(text, 100);
+
+        assert.ok(segments.every((s) => s.length <= 100));
+        assert.equal(segments.join(" "), text);
+    });
+
+    test("handles Hindi sentence endings", () => {
+        const text = "\u092f\u0939 \u090f\u0915 \u0918\u0930 \u0939\u0948\u0964 \u092f\u0939 \u0926\u0942\u0938\u0930\u093e \u0918\u0930 \u0939\u0948\u0964";
+        assert.equal(splitForSpeech(text, 20).length, 2);
+    });
+
+    test("maps voice service statuses to clear messages", () => {
+        assert.ok(voiceErrorMessage(400).includes("No audio"));
+        assert.ok(voiceErrorMessage(413).includes("too long"));
+        assert.ok(voiceErrorMessage(415).includes("format"));
+        assert.ok(voiceErrorMessage(429).includes("busy"));
+        assert.ok(voiceErrorMessage(504).includes("too long to respond"));
+        assert.ok(voiceErrorMessage(503, "Voice services are not configured").includes("not set up"));
+        assert.ok(voiceErrorMessage(503, "usage limit").includes("unavailable"));
+        assert.ok(voiceErrorMessage(500).includes("failed"));
+    });
+
+    test("maps microphone errors to clear messages", () => {
+        assert.ok(micErrorMessage({ name: "NotAllowedError" }).includes("blocked"));
+        assert.ok(micErrorMessage({ name: "NotFoundError" }).includes("No microphone"));
+        assert.ok(micErrorMessage({ name: "NotReadableError" }).includes("in use"));
+        assert.ok(micErrorMessage({ name: "SecurityError" }).includes("https"));
+        assert.ok(micErrorMessage({ name: "UnsupportedError" }).includes("not support"));
+        assert.ok(micErrorMessage(null).includes("could not be started"));
+    });
+
+    test("formats recording time", () => {
+        assert.equal(formatDuration(0), "0:00");
+        assert.equal(formatDuration(5.9), "0:05");
+        assert.equal(formatDuration(65), "1:05");
+        assert.equal(formatDuration(-3), "0:00");
+    });
+});
+
+describe("Why it matches (6.8)", () => {
+
+    test("shows what was asked versus what the property has, plus cautions", () => {
+        const section = createMatchSection({
+            matched: [
+                { filter: "location", requested: "Whitefield", actual: "Whitefield, Bengaluru" },
+                { filter: "budget", requested: "5,000,000 to 9,000,000", actual: "6,000,000-9,500,000" }
+            ],
+            notes: [{ code: "price_range_above_budget", message: "Prices run up to 9,500,000, above the budget maximum." }]
+        });
+
+        assert.ok(section.textContent.includes("Why it matches"));
+        assert.ok(section.textContent.includes("you asked for Whitefield"));
+        assert.ok(section.textContent.includes("Budget"));
+        assert.ok(section.textContent.includes("above the budget maximum"));
+    });
+
+    test("no section without a summary, and card shows it when given", () => {
+        assert.equal(createMatchSection(null), null);
+        assert.equal(createMatchSection({ matched: [], notes: [] }), null);
+
+        const card = createPropertyCard(
+            { property_id: 1, project_name: "X", is_synthetic: true, source_name: "s" },
+            { matched: [{ filter: "location", requested: "A", actual: "A" }], notes: [] }
+        );
+
+        assert.ok(card.textContent.includes("Why it matches"));
     });
 });

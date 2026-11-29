@@ -37,6 +37,12 @@ const propertiesList = document.getElementById("properties-list");
 
 const micBtn = document.getElementById("mic-btn");
 const voiceStatusEl = document.getElementById("voice-status");
+const playbackControls = document.getElementById("playback-controls");
+const playbackLabel = document.getElementById("playback-label");
+const pauseBtn = document.getElementById("pause-btn");
+const replayBtn = document.getElementById("replay-btn");
+const stopBtn = document.getElementById("stop-btn");
+const handsFreeToggle = document.getElementById("handsfree-toggle");
 
 const SESSION_STORAGE_KEY = "session_id";
 
@@ -52,6 +58,25 @@ let voiceState = "idle";
 let mediaRecorder = null;
 let audioChunks = [];
 let currentAudio = null;
+
+// Recording limits and timers.
+const MAX_RECORDING_SECONDS = 60;
+const MIN_RECORDING_SECONDS = 0.6;
+let recordingTimer = null;
+let recordingStopTimeout = null;
+let recordingStartedAt = 0;
+
+// Spoken replies are sent to text-to-speech in short segments.
+const TTS_SEGMENT_CHARS = 450;
+let playbackToken = 0;
+let playbackState = "idle"; // "idle" | "loading" | "playing" | "paused"
+let finishCurrentSegment = null;
+let lastSpoken = null; // { text, language, blobs }
+
+// Hands-free mode listens again after each spoken reply.
+let handsFree = false;
+let emptyTranscriptStreak = 0;
+const MAX_EMPTY_TRANSCRIPTS = 3;
 
 // ==================================================
 // 3. FORMATTING HELPERS
@@ -737,7 +762,75 @@ function getPropertyPrice(property) {
     return null;
 }
 
-function createPropertyCard(property) {
+const MATCH_FILTER_LABELS = {
+    location: "Location",
+    property_type: "Type",
+    configuration: "Configuration",
+    availability: "Availability",
+    possession_before: "Possession by",
+    budget: "Budget"
+};
+
+// "Why it matches": what was asked for versus what this property has,
+// followed by any caution the search recorded (partial price fit, missing data).
+function createMatchSection(match) {
+    if (!match || typeof match !== "object") return null;
+
+    const matched = Array.isArray(match.matched) ? match.matched : [];
+    const notes = Array.isArray(match.notes) ? match.notes : [];
+
+    if (matched.length === 0 && notes.length === 0) return null;
+
+    const section = document.createElement("div");
+
+    section.className = "match-section";
+
+    if (matched.length > 0) {
+        section.appendChild(
+            createTextElement("p", "match-heading", "Why it matches")
+        );
+
+        const list = document.createElement("ul");
+
+        list.className = "match-list";
+
+        matched.forEach((entry) => {
+            if (!entry || !hasValue(entry.filter)) return;
+
+            const label = MATCH_FILTER_LABELS[entry.filter] || entry.filter;
+
+            list.appendChild(
+                createTextElement(
+                    "li",
+                    "match-item",
+                    `${label}: you asked for ${entry.requested}; this has ${entry.actual}`
+                )
+            );
+        });
+
+        section.appendChild(list);
+    }
+
+    if (notes.length > 0) {
+        const list = document.createElement("ul");
+
+        list.className = "match-list match-notes";
+
+        notes.forEach((note) => {
+            if (note && hasValue(note.message)) {
+                list.appendChild(
+                    createTextElement("li", "match-note", note.message)
+                );
+            }
+        });
+
+        section.appendChild(list);
+    }
+
+    return section;
+}
+
+function createPropertyCard(property, match) {
     const card = document.createElement("article");
 
     card.className = "property-card";
@@ -830,6 +923,12 @@ function createPropertyCard(property) {
         "Source",
         property.source_name
     );
+
+    const matchSection = createMatchSection(match);
+
+    if (matchSection) {
+        card.appendChild(matchSection);
+    }
 
     return card;
 }
@@ -1005,7 +1104,7 @@ function clearProperties() {
     }
 }
 
-function renderProperties(properties, liveListings) {
+function renderProperties(properties, liveListings, matchSummaries) {
     clearProperties();
 
     if (!propertiesList || !propertiesPanel) {
@@ -1027,7 +1126,10 @@ function renderProperties(properties, liveListings) {
             return;
         }
 
-        const card = createPropertyCard(property);
+        const card = createPropertyCard(
+            property,
+            matchSummaries ? matchSummaries[String(property.property_id)] : null
+        );
 
         propertiesList.appendChild(card);
     });
@@ -1139,7 +1241,11 @@ async function sendMessage(message) {
         renderRequirements(data.requirements);
 
         // Matched property cards.
-        renderProperties(data.matched_properties, data.live_listings);
+        renderProperties(
+            data.matched_properties,
+            data.live_listings,
+            data.match_summaries
+        );
 
         // Clear input only after successful completion.
         if (msgInput) {
@@ -1190,10 +1296,121 @@ async function sendMessage(message) {
 }
 
 // ==================================================
+// VOICE HELPERS (pure functions, covered by tests)
+// ==================================================
+
+function formatDuration(totalSeconds) {
+    const seconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const minutes = Math.floor(seconds / 60);
+
+    return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+// Splits a reply into pieces for text-to-speech: whole sentences where
+// possible, never longer than maxChars, so audio can start sooner and
+// long replies are not cut off.
+function splitForSpeech(text, maxChars = TTS_SEGMENT_CHARS) {
+    const clean = String(text || "").replace(/\s+/g, " ").trim();
+
+    if (!clean) return [];
+
+    const sentences = clean.match(/[^.!?।॥]+[.!?।॥]*\s*/g) || [clean];
+    const segments = [];
+    let current = "";
+
+    const flush = () => {
+        if (current.trim()) segments.push(current.trim());
+        current = "";
+    };
+
+    const addLongPiece = (piece) => {
+        // A single sentence longer than the limit: split at commas, then spaces.
+        let rest = piece.trim();
+
+        while (rest.length > maxChars) {
+            let cut = rest.lastIndexOf(",", maxChars);
+
+            if (cut < maxChars / 2) cut = rest.lastIndexOf(" ", maxChars);
+            if (cut < 1) cut = maxChars;
+
+            segments.push(rest.slice(0, cut + 1).trim());
+            rest = rest.slice(cut + 1).trim();
+        }
+
+        current = rest;
+    };
+
+    for (const sentence of sentences) {
+        if (sentence.length > maxChars) {
+            flush();
+            addLongPiece(sentence);
+            continue;
+        }
+
+        if ((current + sentence).length > maxChars) flush();
+
+        current += sentence;
+    }
+
+    flush();
+
+    return segments.filter((segment) => segment.length > 0);
+}
+
+// Clear customer-facing messages for voice service failures.
+function voiceErrorMessage(status, detail = "") {
+    const text = String(detail || "").toLowerCase();
+
+    switch (Number(status)) {
+        case 400:
+            return "No audio was detected. Please check your microphone and try again.";
+        case 413:
+            return "That recording is too long. Please keep it shorter and try again.";
+        case 415:
+            return "This browser's audio format is not supported. Please try another browser or type your message.";
+        case 429:
+            return "The voice service is busy. Please wait a moment and try again.";
+        case 503:
+            return text.includes("not configured")
+                ? "Voice is not set up on this server. You can keep typing."
+                : "The voice service is unavailable right now. You can keep typing.";
+        case 504:
+            return "The voice service took too long to respond. Please try again.";
+        case 502:
+            return "The voice service had a problem. Please try again or type your message.";
+        default:
+            return "Voice processing failed. Please try again or type your message.";
+    }
+}
+
+// Clear messages for microphone permission and device problems.
+function micErrorMessage(error) {
+    const name = error && error.name ? error.name : "";
+
+    switch (name) {
+        case "NotAllowedError":
+        case "PermissionDeniedError":
+            return "Microphone access is blocked. Allow it in your browser's site settings and try again.";
+        case "NotFoundError":
+        case "DevicesNotFoundError":
+            return "No microphone was found. Connect one and try again.";
+        case "NotReadableError":
+        case "TrackStartError":
+            return "The microphone is in use by another app. Close it and try again.";
+        case "SecurityError":
+            return "Voice input needs a secure (https) connection.";
+        case "UnsupportedError":
+            return "This browser does not support voice recording. Please type your message.";
+        default:
+            return "The microphone could not be started. Please try again.";
+    }
+}
+
+// ==================================================
 // 14. VOICE MODULE
 // ==================================================
 
-function setVoiceState(state) {
+function setVoiceState(state, detail = "") {
     voiceState = state;
 
     if (micBtn) {
@@ -1201,6 +1418,23 @@ function setVoiceState(state) {
         if (state !== "idle") {
             micBtn.classList.add(state);
         }
+
+        micBtn.setAttribute("aria-pressed", state === "listening" ? "true" : "false");
+        micBtn.setAttribute(
+            "aria-label",
+            {
+                idle: "Start voice input",
+                listening: "Stop recording",
+                thinking: "Processing voice input",
+                speaking: "Stop speaking"
+            }[state]
+        );
+        micBtn.title = {
+            idle: "Tap to speak",
+            listening: "Tap to stop",
+            thinking: "Processing…",
+            speaking: "Tap to stop speaking"
+        }[state];
     }
 
     if (voiceStatusEl) {
@@ -1213,21 +1447,290 @@ function setVoiceState(state) {
         };
 
         if (labels[state]) {
-            voiceStatusEl.textContent = labels[state];
+            voiceStatusEl.textContent = detail || labels[state];
             voiceStatusEl.classList.add("active", state);
         }
     }
 }
 
+// --------------------------------------------------
+// Playback controls (pause / resume / replay / stop)
+// --------------------------------------------------
+
+function updatePlaybackControls() {
+    if (!playbackControls) return;
+
+    const canReplay = Boolean(lastSpoken);
+    const active = playbackState !== "idle";
+
+    playbackControls.hidden = !(active || canReplay);
+
+    if (playbackLabel) {
+        playbackLabel.textContent = {
+            idle: "Reply audio",
+            loading: "Generating audio…",
+            playing: "Playing reply",
+            paused: "Paused"
+        }[playbackState];
+    }
+
+    if (pauseBtn) {
+        pauseBtn.disabled = playbackState !== "playing" && playbackState !== "paused";
+        pauseBtn.textContent = playbackState === "paused" ? "Resume" : "Pause";
+    }
+
+    if (stopBtn) {
+        stopBtn.disabled = !active;
+    }
+
+    if (replayBtn) {
+        replayBtn.disabled = !canReplay || playbackState === "loading";
+    }
+}
+
+function setPlaybackState(state) {
+    playbackState = state;
+    updatePlaybackControls();
+}
+
 function stopCurrentAudio() {
+    // Invalidate any playback in progress so queued segments do not start.
+    playbackToken += 1;
+
     if (currentAudio) {
         currentAudio.pause();
         currentAudio.currentTime = 0;
         currentAudio = null;
     }
+
+    if (finishCurrentSegment) {
+        const finish = finishCurrentSegment;
+        finishCurrentSegment = null;
+        finish();
+    }
+
+    setPlaybackState("idle");
+}
+
+function togglePause() {
+    if (!currentAudio) return;
+
+    if (playbackState === "playing") {
+        currentAudio.pause();
+        setPlaybackState("paused");
+        setVoiceState("speaking", "Paused");
+    } else if (playbackState === "paused") {
+        currentAudio.play().catch(() => {});
+        setPlaybackState("playing");
+        setVoiceState("speaking");
+    }
+}
+
+function playBlob(blob, token) {
+    return new Promise((resolve) => {
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        const done = () => {
+            URL.revokeObjectURL(url);
+
+            if (currentAudio === audio) currentAudio = null;
+            if (finishCurrentSegment === done) finishCurrentSegment = null;
+
+            resolve();
+        };
+
+        finishCurrentSegment = done;
+        currentAudio = audio;
+
+        audio.addEventListener("ended", done);
+        audio.addEventListener("error", done);
+
+        if (token !== playbackToken) {
+            done();
+            return;
+        }
+
+        audio.play().catch(done);
+    });
+}
+
+async function fetchSpeechSegment(text, languageCode) {
+    const ttsLang = languageCode && languageCode.includes("-")
+        ? languageCode
+        : "en-IN";
+
+    const response = await fetch("/api/voice/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, language_code: ttsLang })
+    });
+
+    if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        const error = new Error(voiceErrorMessage(response.status, errorData.detail));
+
+        error.status = response.status;
+        throw error;
+    }
+
+    return new Blob([await response.arrayBuffer()], { type: "audio/mpeg" });
+}
+
+// Plays a list of audio blobs in order. Returns true if every one finished.
+async function playBlobs(blobPromises, token) {
+    for (let index = 0; index < blobPromises.length; index += 1) {
+        if (token !== playbackToken) return false;
+
+        const blob = await blobPromises[index];
+
+        if (token !== playbackToken) return false;
+
+        setPlaybackState("playing");
+        setVoiceState("speaking");
+
+        await playBlob(blob, token);
+    }
+
+    return token === playbackToken;
+}
+
+// Speaks a reply: split into segments, fetch the next while one plays.
+async function speakText(text, languageCode) {
+    const segments = splitForSpeech(text);
+
+    if (segments.length === 0) return false;
+
+    stopCurrentAudio();
+
+    const token = playbackToken;
+    const blobs = [];
+
+    setPlaybackState("loading");
+    setVoiceState("speaking", "Generating audio…");
+
+    // Each segment starts fetching once the previous one has been requested,
+    // so playback of segment 1 overlaps fetching of segment 2.
+    const promises = [];
+    let chain = Promise.resolve();
+
+    segments.forEach((segment, index) => {
+        const request = chain.then(() => {
+            if (token !== playbackToken) return null;
+
+            return fetchSpeechSegment(segment, languageCode);
+        });
+
+        const stored = request.then((blob) => {
+            if (blob) blobs[index] = blob;
+
+            return blob;
+        });
+
+        // A failed segment stops the later ones from being requested.
+        stored.catch(() => {});
+        promises.push(stored);
+        chain = stored;
+    });
+
+    let completed = false;
+
+    try {
+        const ready = promises.map((promise) => {
+            const next = promise.then((blob) => blob || new Blob());
+
+            // Later segments fail too once one has failed; only the first
+            // failure is reported, so the rest must not be left unhandled.
+            next.catch(() => {});
+
+            return next;
+        });
+
+        completed = await playBlobs(ready, token);
+    } catch (error) {
+        console.warn("TTS playback failed:", error);
+        showToast(error.message || voiceErrorMessage(0), "error");
+    }
+
+    if (token === playbackToken) {
+        if (completed && blobs.length === segments.length) {
+            lastSpoken = { text, language: languageCode, blobs: blobs.slice() };
+        }
+
+        setPlaybackState("idle");
+    }
+
+    return completed && token === playbackToken;
+}
+
+async function replayLastReply() {
+    if (!lastSpoken || playbackState === "loading") return;
+
+    const { blobs, text, language } = lastSpoken;
+
+    if (!blobs || blobs.length === 0) {
+        await speakText(text, language);
+        return;
+    }
+
+    stopCurrentAudio();
+
+    const token = playbackToken;
+
+    setVoiceState("speaking");
+
+    await playBlobs(blobs.map((blob) => Promise.resolve(blob)), token);
+
+    if (token === playbackToken) {
+        setPlaybackState("idle");
+        setVoiceState("idle");
+    }
+}
+
+// --------------------------------------------------
+// Recording
+// --------------------------------------------------
+
+function clearRecordingTimers() {
+    if (recordingTimer) {
+        clearInterval(recordingTimer);
+        recordingTimer = null;
+    }
+
+    if (recordingStopTimeout) {
+        clearTimeout(recordingStopTimeout);
+        recordingStopTimeout = null;
+    }
+}
+
+function stopHandsFree(reason) {
+    if (!handsFree) return;
+
+    handsFree = false;
+    emptyTranscriptStreak = 0;
+
+    if (handsFreeToggle) handsFreeToggle.checked = false;
+
+    if (reason) showToast(reason, "info");
 }
 
 async function startListening() {
+    if (
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== "function" ||
+        typeof MediaRecorder === "undefined"
+    ) {
+        const unsupported = new Error("Voice recording is not supported");
+
+        unsupported.name = window.isSecureContext === false
+            ? "SecurityError"
+            : "UnsupportedError";
+
+        showToast(micErrorMessage(unsupported), "error");
+        stopHandsFree();
+        setVoiceState("idle");
+        return;
+    }
+
     try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
 
@@ -1249,24 +1752,53 @@ async function startListening() {
         mediaRecorder.addEventListener("stop", () => {
             // Release the microphone.
             stream.getTracks().forEach((track) => track.stop());
+            clearRecordingTimers();
 
+            const seconds = (Date.now() - recordingStartedAt) / 1000;
             const audioBlob = new Blob(audioChunks, {
                 type: mediaRecorder.mimeType || "audio/webm"
             });
 
-            if (audioBlob.size > 0) {
+            if (audioBlob.size > 0 && seconds >= MIN_RECORDING_SECONDS) {
                 processVoiceInput(audioBlob);
             } else {
+                showToast(voiceErrorMessage(400), "error");
+                handleEmptyTranscript();
                 setVoiceState("idle");
             }
         });
 
+        stopCurrentAudio();
+
+        recordingStartedAt = Date.now();
         mediaRecorder.start();
         setVoiceState("listening");
 
+        recordingTimer = setInterval(() => {
+            const elapsed = (Date.now() - recordingStartedAt) / 1000;
+
+            if (voiceState === "listening") {
+                setVoiceState(
+                    "listening",
+                    `Listening… ${formatDuration(elapsed)} — tap to stop`
+                );
+            }
+        }, 250);
+
+        recordingStopTimeout = setTimeout(() => {
+            if (voiceState === "listening") {
+                showToast(
+                    `Recording stopped after ${MAX_RECORDING_SECONDS} seconds.`,
+                    "info"
+                );
+                stopListening();
+            }
+        }, MAX_RECORDING_SECONDS * 1000);
+
     } catch (error) {
         console.error("Microphone access failed:", error);
-        showToast("Microphone access denied. Please allow microphone permissions.", "error");
+        showToast(micErrorMessage(error), "error");
+        stopHandsFree();
         setVoiceState("idle");
     }
 }
@@ -1275,6 +1807,26 @@ function stopListening() {
     if (mediaRecorder && mediaRecorder.state === "recording") {
         mediaRecorder.stop();
     }
+}
+
+function handleEmptyTranscript() {
+    if (!handsFree) return;
+
+    emptyTranscriptStreak += 1;
+
+    if (emptyTranscriptStreak >= MAX_EMPTY_TRANSCRIPTS) {
+        stopHandsFree("Hands-free stopped because no speech was heard.");
+    }
+}
+
+function resumeHandsFree() {
+    if (!handsFree || voiceState !== "idle") return;
+
+    setTimeout(() => {
+        if (handsFree && voiceState === "idle" && !busy) {
+            startListening();
+        }
+    }, 500);
 }
 
 async function processVoiceInput(audioBlob) {
@@ -1293,88 +1845,58 @@ async function processVoiceInput(audioBlob) {
 
         if (!sttResponse.ok) {
             const errorData = await sttResponse.json().catch(() => ({}));
-            throw new Error(errorData.detail || `STT failed: HTTP ${sttResponse.status}`);
+            const error = new Error(
+                voiceErrorMessage(sttResponse.status, errorData.detail)
+            );
+
+            error.fatal = true;
+            throw error;
         }
 
         const sttResult = await sttResponse.json();
         const transcript = sttResult.transcript;
 
         if (!transcript || !transcript.trim()) {
-            showToast("Could not understand audio. Please try again.", "error");
+            showToast(
+                "I could not hear any speech. Please try again, closer to the microphone.",
+                "error"
+            );
+            handleEmptyTranscript();
             setVoiceState("idle");
+            resumeHandsFree();
             return;
         }
+
+        emptyTranscriptStreak = 0;
 
         // Step 2: Send transcript to the agent (reuse sendMessage).
         const agentData = await sendMessage(transcript);
 
-        // Step 3: Text-to-speech on the spoken_reply (or reply fallback).
-        if (agentData) {
-            const spokenText = agentData.spoken_reply || agentData.reply;
-            const detectedLang = sttResult.language_code || "en-IN";
-
-            await playTTS(spokenText, detectedLang);
-        }
-
-        setVoiceState("idle");
-
-    } catch (error) {
-        console.error("Voice processing failed:", error);
-        showToast(error.message || "Voice processing failed.", "error");
-        setVoiceState("idle");
-    }
-}
-
-async function playTTS(text, languageCode) {
-    if (!text || !text.trim()) return;
-
-    setVoiceState("speaking");
-
-    try {
-        // Map STT language codes to TTS-supported codes.
-        // TTS supports: bn-IN, en-IN, gu-IN, hi-IN, kn-IN, ml-IN, mr-IN, od-IN, pa-IN, ta-IN, te-IN
-        const ttsLang = languageCode && languageCode.includes("-")
-            ? languageCode
-            : "en-IN";
-
-        const ttsResponse = await fetch("/api/voice/tts", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                text: text.slice(0, 2500),
-                language_code: ttsLang
-            })
-        });
-
-        if (!ttsResponse.ok) {
-            console.warn("TTS failed, skipping audio playback.");
+        if (!agentData) {
+            stopHandsFree();
+            setVoiceState("idle");
             return;
         }
 
-        const audioBuffer = await ttsResponse.arrayBuffer();
-        const audioBlob = new Blob([audioBuffer], { type: "audio/mpeg" });
-        const audioUrl = URL.createObjectURL(audioBlob);
+        // Step 3: Text-to-speech on the spoken_reply (or reply fallback).
+        const spokenText = agentData.spoken_reply || agentData.reply;
+        const detectedLang = sttResult.language_code || "en-IN";
 
-        stopCurrentAudio();
+        const finished = await speakText(spokenText, detectedLang);
 
-        currentAudio = new Audio(audioUrl);
+        setVoiceState("idle");
 
-        currentAudio.addEventListener("ended", () => {
-            URL.revokeObjectURL(audioUrl);
-            currentAudio = null;
-            setVoiceState("idle");
-        });
-
-        currentAudio.addEventListener("error", () => {
-            URL.revokeObjectURL(audioUrl);
-            currentAudio = null;
-            setVoiceState("idle");
-        });
-
-        await currentAudio.play();
+        if (finished) {
+            resumeHandsFree();
+        } else if (playbackState === "idle" && !lastSpoken) {
+            // Audio failed: the reply is still shown as text.
+            stopHandsFree();
+        }
 
     } catch (error) {
-        console.warn("TTS playback failed:", error);
+        console.error("Voice processing failed:", error);
+        showToast(error.message || voiceErrorMessage(0), "error");
+        stopHandsFree();
         setVoiceState("idle");
     }
 }
@@ -1391,6 +1913,7 @@ function handleMicClick() {
 
         case "speaking":
             // Barge-in: stop playback and return to idle.
+            stopHandsFree();
             stopCurrentAudio();
             setVoiceState("idle");
             break;
@@ -1475,6 +1998,26 @@ async function init() {
         micBtn.addEventListener("click", handleMicClick);
     }
 
+    // Spoken reply controls and hands-free mode.
+    if (pauseBtn) pauseBtn.addEventListener("click", togglePause);
+    if (replayBtn) replayBtn.addEventListener("click", replayLastReply);
+    if (stopBtn) {
+        stopBtn.addEventListener("click", () => {
+            stopHandsFree();
+            stopCurrentAudio();
+            setVoiceState("idle");
+        });
+    }
+
+    if (handsFreeToggle) {
+        handsFreeToggle.addEventListener("change", () => {
+            handsFree = handsFreeToggle.checked;
+            emptyTranscriptStreak = 0;
+        });
+    }
+
+    updatePlaybackControls();
+
     // Suggested prompts.
     initializeSuggestionButtons();
 
@@ -1500,5 +2043,10 @@ if (typeof module !== "undefined" && module.exports) {
         splitTableRow,
         createPropertyCard,
         createCallbackCard,
+        createMatchSection,
+        splitForSpeech,
+        voiceErrorMessage,
+        micErrorMessage,
+        formatDuration,
     };
 }

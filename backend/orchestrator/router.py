@@ -24,6 +24,7 @@ from .schemas import (
     ConversationStartRequest,
     ConversationStartResponse,
     LiveListingCard,
+    MatchSummary,
     NextAction,
 )
 
@@ -105,6 +106,30 @@ def _collect_matched_properties(
     return list(properties.values())
 
 
+def _collect_match_summaries(
+    tool_results: list[dict[str, Any]],
+    property_ids: set[int],
+) -> dict[str, MatchSummary]:
+    """The "why it matches" notes the search tool produced, per property."""
+
+    summaries: dict[str, MatchSummary] = {}
+    for entry in tool_results:
+        result = entry.get("result") or {}
+        if result.get("inventory") == "live":
+            continue
+        for candidate in result.get("items") or []:
+            if not isinstance(candidate, dict):
+                continue
+            pid = candidate.get("property_id")
+            if pid not in property_ids or not isinstance(candidate.get("match"), dict):
+                continue
+            try:
+                summaries[str(pid)] = MatchSummary.model_validate(candidate["match"])
+            except (ValidationError, TypeError, ValueError):
+                continue
+    return summaries
+
+
 def _collect_live_listings(
     tool_results: list[dict[str, Any]],
 ) -> list[LiveListingCard]:
@@ -155,6 +180,9 @@ def _build_agent_response(
 
     matched_properties = _collect_matched_properties(tool_results)
     live_listings = _collect_live_listings(tool_results)
+    match_summaries = _collect_match_summaries(
+        tool_results, {item.property_id for item in matched_properties}
+    )
 
     property_ids = [
         item.property_id for item in matched_properties
@@ -270,6 +298,7 @@ def _build_agent_response(
         requirements=requirements,
         matched_properties=matched_properties,
         live_listings=live_listings,
+        match_summaries=match_summaries,
         next_action=next_action,
     )
 

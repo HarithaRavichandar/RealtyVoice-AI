@@ -680,6 +680,99 @@ body {
 }
 
 
+/* ---- Header controls, playback bar, match notes ------------- */
+
+.header-controls {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+.handsfree-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.85rem;
+    cursor: pointer;
+    user-select: none;
+}
+
+.handsfree-toggle input {
+    width: 1.1rem;
+    height: 1.1rem;
+    cursor: pointer;
+}
+
+.playback-controls {
+    position: fixed;
+    right: 1rem;
+    bottom: 4.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    background: #fff;
+    border: 1px solid #ddd;
+    border-radius: 20px;
+    padding: 0.3rem 0.5rem 0.3rem 0.8rem;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+    z-index: 998;
+}
+
+.playback-label {
+    font-size: 0.8rem;
+    color: #444;
+    margin-right: 0.25rem;
+}
+
+.playback-btn {
+    background: #e3f2fd;
+    color: #0d47a1;
+    border: 1px solid #bbdefb;
+    border-radius: 14px;
+    padding: 0.25rem 0.7rem;
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+.playback-btn:hover:not(:disabled) {
+    background: #bbdefb;
+}
+
+.playback-btn:disabled {
+    background: #f1f1f1;
+    color: #9e9e9e;
+    border-color: #e0e0e0;
+}
+
+.toast-info {
+    background: #1565c0;
+    color: #fff;
+}
+
+.match-section {
+    border-top: 1px solid #eee;
+    margin-top: 0.4rem;
+    padding-top: 0.5rem;
+}
+
+.match-heading {
+    font-weight: 600;
+    font-size: 0.85rem;
+    color: #2e7d32;
+}
+
+.match-list {
+    margin: 0.2rem 0 0 1.1rem;
+    font-size: 0.85rem;
+    line-height: 1.45;
+    color: #444;
+}
+
+.match-notes {
+    color: #8a5300;
+}
+
+
 /* ---- Accessibility ------------------------------------------ */
 
 button:focus-visible {
@@ -726,5 +819,71 @@ button:disabled {
 
     .bubble.assistant table {
         font-size: 0.8rem;
+    }
+}
+
+
+/* ---- Mobile (task 6.7) --------------------------------------- */
+
+@media (max-width: 600px) {
+    html,
+    body {
+        height: 100dvh;
+    }
+
+    .header {
+        flex-wrap: wrap;
+        gap: 0.4rem;
+    }
+
+    .header-controls {
+        gap: 0.6rem;
+        flex-wrap: wrap;
+    }
+
+    .input-bar {
+        padding: 0.5rem 0.6rem calc(0.5rem + env(safe-area-inset-bottom));
+        gap: 0.4rem;
+    }
+
+    /* 16px stops iOS Safari zooming into the field on focus. */
+    #msg-input {
+        font-size: 16px;
+        min-height: 44px;
+    }
+
+    .send-btn {
+        min-height: 44px;
+        padding: 0.5rem 0.9rem;
+    }
+
+    .mic-btn {
+        width: 48px;
+        height: 48px;
+        flex-shrink: 0;
+    }
+
+    .suggest-btn,
+    .playback-btn {
+        min-height: 40px;
+    }
+
+    .playback-controls {
+        left: 0.6rem;
+        right: 0.6rem;
+        bottom: calc(5rem + env(safe-area-inset-bottom));
+        justify-content: space-between;
+        flex-wrap: wrap;
+    }
+
+    .voice-status {
+        bottom: calc(8.5rem + env(safe-area-inset-bottom));
+        max-width: 92vw;
+        text-align: center;
+    }
+
+    .bubble.assistant table {
+        display: block;
+        overflow-x: auto;
     }
 }

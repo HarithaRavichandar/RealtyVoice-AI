@@ -1072,3 +1072,24 @@ def test_prompt_explains_cached_results_and_env_example_has_setting():
     assert "served_from_our_cache" in SYSTEM_PROMPT
     text = (Path(__file__).parents[2] / ".env.example").read_text("utf-8")
     assert "LIVE_CACHE_TTL_SECONDS" in text
+
+
+def test_match_summaries_collected_only_for_matched_demo_properties():
+    from backend.orchestrator.router import _collect_match_summaries
+
+    match = {
+        "matched": [{"filter": "location", "requested": "Whitefield", "actual": "Whitefield"}],
+        "notes": [{"code": "price_unknown", "message": "No price is recorded for this property."}],
+    }
+    results = [
+        {"tool_name": "search_properties",
+         "result": {"items": [{"property_id": 1, "match": match},
+                              {"property_id": 2, "match": match},
+                              {"property_id": 3}]}},
+        {"tool_name": "search_live_properties",
+         "result": {"inventory": "live", "items": [{"property_id": 1, "match": match}]}},
+    ]
+    summaries = _collect_match_summaries(results, {1, 3})
+    assert set(summaries) == {"1"}
+    assert summaries["1"].notes[0].code == "price_unknown"
+    assert _collect_match_summaries([{"result": {"items": [{"property_id": 1, "match": "bad"}]}}], {1}) == {}
