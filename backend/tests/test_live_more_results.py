@@ -76,3 +76,40 @@ def test_price_display_is_formatted_in_code_and_raw_rupees_are_not_sent():
     item = _live_item({"ref": {"external_id": "1"}, "price": 15600000, "price_max": 16170000})
     assert item["price_display"] == "\u20b91.56 Cr to \u20b91.62 Cr"
     assert "price" not in item and "price_max" not in item
+
+
+def test_new_launch_item_withholds_floor_and_states_status_from_tags():
+    from backend.orchestrator.services.tool_executor import _live_item
+
+    new = _live_item({
+        "ref": {"external_id": "1"}, "price": 14600000, "price_text": "1.46 Cr",
+        "floor": "1", "total_floors": 30, "ownership": "Freehold",
+        "transaction": "new", "tags": ["FEATURED", "UNDER CONSTRUCTION", "RERA"],
+    })
+    assert "floor" not in new and "total_floors" not in new
+    assert new["construction_status"] == "Under construction"
+    assert new["price_text"] == "1.46 Cr" and "Base price" in new["price_note"]
+    assert new["ownership"] == "Freehold"  # a field the source states: kept
+
+    resale = _live_item({
+        "ref": {"external_id": "2"}, "floor": "3", "total_floors": 10,
+        "transaction": "resale", "tags": ["FEATURED"],
+    })
+    assert resale["floor"] == "3" and resale["total_floors"] == 10
+    assert "construction_status" not in resale and "price_note" not in resale
+
+
+def test_the_card_keeps_the_price_text_and_gets_the_status():
+    from backend.orchestrator.router import _collect_live_listings
+    from backend.orchestrator.services.tool_executor import _live_item
+
+    item = _live_item({
+        "ref": {"external_id": "1"}, "price": 14600000, "price_text": "1.46 Cr",
+        "transaction": "new", "tags": ["UNDER CONSTRUCTION"],
+    })
+    (card,) = _collect_live_listings(
+        [{"result": {"inventory": "live", "items": [item]}}]
+    )
+    assert card.price_text == "1.46 Cr"
+    assert card.construction_status == "Under construction"
+    assert card.price_note

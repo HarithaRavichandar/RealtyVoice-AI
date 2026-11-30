@@ -104,6 +104,8 @@ class LiveListingCard(BaseModel):
     city: Optional[str] = None
     price: Optional[Decimal] = None
     price_text: Optional[str] = None
+    price_note: Optional[str] = None
+    construction_status: Optional[str] = None
     property_type_text: Optional[str] = None
     bedrooms: Optional[int] = None
     area_text: Optional[str] = None

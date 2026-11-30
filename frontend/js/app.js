@@ -982,7 +982,9 @@ function createLiveListingCard(listing) {
         : formatPrice(listing.price);
 
     appendPropertyField(card, "Price", price);
+    appendPropertyField(card, "Price note", listing.price_note);
     appendPropertyField(card, "Area", listing.area_text);
+    appendPropertyField(card, "Status", listing.construction_status);
     appendPropertyField(card, "Furnishing", listing.furnishing);
     appendPropertyField(
         card,
@@ -1000,7 +1002,7 @@ function createLiveListingCard(listing) {
         const link = createTextElement(
             "a",
             "live-listing-link",
-            "View on 99acres"
+            "View listing"
         );
 
         link.href = href;

@@ -849,10 +849,28 @@ def _price_display(listing: Dict[str, Any]) -> Optional[str]:
     return low or high
 
 
+_STATUS_TAGS = (
+    ("UNDER CONSTRUCTION", "Under construction"),
+    ("READY TO MOVE", "Ready to move"),
+)
+
+
+def _construction_status(listing: Dict[str, Any]) -> Optional[str]:
+    """Stated build status, read only from exact tags the source gave."""
+    tags = {str(t).strip().upper() for t in (listing.get("tags") or [])}
+    for tag, label in _STATUS_TAGS:
+        if tag in tags:
+            return label
+    return None
+
+
 def _live_item(listing: Dict[str, Any]) -> Dict[str, Any]:
     """A compact, source-labelled view of one live listing for the model."""
     ref = listing.get("ref") or {}
     month = listing.get("possession_month")
+    # For a new-launch unit the floor fields describe the project (a unit floor
+    # of "1" beside a 30-storey total is a placeholder), so they are withheld.
+    is_new = str(listing.get("transaction") or "").strip().lower() == "new"
     item: Dict[str, Any] = {
         "listing_id": ref.get("external_id"),
         "inventory": "live",
@@ -862,6 +880,12 @@ def _live_item(listing: Dict[str, Any]) -> Dict[str, Any]:
         # Quote this exactly. The raw rupee amounts are not sent, so the model
         # has nothing to convert (and mis-convert).
         "price_display": _price_display(listing),
+        # The source's own display text, for the on-screen card.
+        "price_text": listing.get("price_text"),
+        "price_note": (
+            "Base price; other charges may be extra" if is_new else None
+        ),
+        "construction_status": _construction_status(listing),
         "price_per_sqft": listing.get("price_per_sqft"),
         "property_type_text": listing.get("property_type_text"),
         "bedrooms": listing.get("bedrooms"),
@@ -869,8 +893,8 @@ def _live_item(listing: Dict[str, Any]) -> Dict[str, Any]:
         "area_text": listing.get("area_text"),
         "carpet_sqft": listing.get("carpet_sqft"),
         "super_builtup_sqft": listing.get("super_builtup_sqft"),
-        "floor": listing.get("floor"),
-        "total_floors": listing.get("total_floors"),
+        "floor": None if is_new else listing.get("floor"),
+        "total_floors": None if is_new else listing.get("total_floors"),
         "furnishing": listing.get("furnishing"),
         "ownership": listing.get("ownership"),
         "society": listing.get("society"),
@@ -878,7 +902,6 @@ def _live_item(listing: Dict[str, Any]) -> Dict[str, Any]:
         "city": listing.get("city"),
         "verified": listing.get("verified"),
         "advertiser_type": listing.get("advertiser_type"),
-        "posted": listing.get("posted"),
         "updated": listing.get("updated"),
         "possession_text": listing.get("possession_text"),
         "possession_month": (
