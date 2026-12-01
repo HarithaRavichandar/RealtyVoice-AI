@@ -37,6 +37,34 @@ def _provider_error_text(response: httpx.Response, limit: int = 300) -> str:
 
 logger = logging.getLogger(__name__)
 
+
+def compact_schema(schema: Any, *, root: bool = True) -> Any:
+    """Drop generator boilerplate from a JSON schema without changing its meaning.
+
+    Removes ``title`` keys, a ``default`` of null, regex ``pattern`` strings and
+    the schema-level docstring description. Property names, types, enums,
+    ``required`` and per-property descriptions are untouched. Every request
+    carries every tool definition, so this saves a lot of tokens.
+    """
+    if isinstance(schema, list):
+        return [compact_schema(item, root=False) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in ("title", "pattern"):
+            continue
+        if key == "default" and value is None:
+            continue
+        if key == "description" and root:
+            continue
+        if key == "properties" and isinstance(value, dict):
+            # Property NAMES are data here, even one called "title".
+            out[key] = {name: compact_schema(sub, root=False) for name, sub in value.items()}
+        else:
+            out[key] = compact_schema(value, root=False)
+    return out
+
 class GroqProviderError(RuntimeError):
     """Base exception for Groq provider failures."""
 
@@ -180,7 +208,7 @@ class GroqProvider(BaseLLMProvider):
             "function": {
                 "name": tool.name,
                 "description": tool.description,
-                "parameters": tool.parameters,
+                "parameters": compact_schema(tool.parameters),
             },
         }
 

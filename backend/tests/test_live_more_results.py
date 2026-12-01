@@ -138,3 +138,27 @@ def test_live_mode_hides_demo_only_tools_from_the_model():
     from backend.orchestrator.services.agent_service import _LIVE_HIDDEN_TOOLS
 
     assert _LIVE_HIDDEN_TOOLS == {"search_properties", "recommend_properties", "get_property_details"}
+
+
+def test_tool_schemas_are_compacted_without_losing_meaning():
+    import json
+
+    from backend.orchestrator.providers.groq_provider import GroqProvider, compact_schema
+    from backend.orchestrator.services.provider_tools import get_provider_tool_definitions
+
+    for tool in get_provider_tool_definitions():
+        original = tool.parameters
+        sent = GroqProvider._serialize_tool(tool)["function"]["parameters"]
+        text = json.dumps(sent)
+        assert '"title"' not in text and '"default": null' not in text
+        assert set(sent.get("properties", {})) == set(original.get("properties", {}))
+        assert sent.get("required") == original.get("required")
+        assert len(text) < len(json.dumps(original))
+        for name, prop in original.get("properties", {}).items():
+            if "description" in prop:
+                assert sent["properties"][name]["description"] == prop["description"]
+    # a property that is literally called "title" is kept
+    kept = compact_schema({"type": "object", "title": "X",
+                           "properties": {"title": {"type": "string", "title": "T"}}})
+    assert "title" in kept["properties"] and "title" not in kept
+    assert kept["properties"]["title"] == {"type": "string"}
