@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Optional, Sequence
 
 import httpx
@@ -32,6 +33,9 @@ def _provider_error_text(response: httpx.Response, limit: int = 300) -> str:
         return ""
     return str(message)[:limit] if isinstance(message, str) else ""
 
+
+
+logger = logging.getLogger(__name__)
 
 class GroqProviderError(RuntimeError):
     """Base exception for Groq provider failures."""
@@ -348,4 +352,26 @@ class GroqProvider(BaseLLMProvider):
                 "Groq returned invalid JSON"
             ) from exc
 
+        self._log_usage(response, data)
         return self._parse_response(data)
+
+    @staticmethod
+    def _log_usage(response: Any, data: Any) -> None:
+        """Log token counts and the remaining allowance. Never any content."""
+        try:
+            usage = data.get("usage") if isinstance(data, dict) else None
+            usage = usage if isinstance(usage, dict) else {}
+            details = usage.get("prompt_tokens_details")
+            cached = details.get("cached_tokens") if isinstance(details, dict) else None
+            headers = getattr(response, "headers", {}) or {}
+            logger.info(
+                "Groq tokens: prompt=%s completion=%s cached=%s "
+                "remaining_tokens_this_minute=%s remaining_requests_today=%s",
+                usage.get("prompt_tokens"),
+                usage.get("completion_tokens"),
+                cached,
+                headers.get("x-ratelimit-remaining-tokens"),
+                headers.get("x-ratelimit-remaining-requests"),
+            )
+        except Exception:  # logging must never break a reply
+            pass

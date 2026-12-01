@@ -113,3 +113,28 @@ def test_the_card_keeps_the_price_text_and_gets_the_status():
     assert card.price_text == "1.46 Cr"
     assert card.construction_status == "Under construction"
     assert card.price_note
+
+
+def test_groq_usage_is_logged_without_content(caplog):
+    import logging
+    from types import SimpleNamespace
+
+    from backend.orchestrator.providers.groq_provider import GroqProvider
+
+    caplog.set_level(logging.INFO)
+    response = SimpleNamespace(headers={"x-ratelimit-remaining-tokens": "1234",
+                                        "x-ratelimit-remaining-requests": "900"})
+    data = {"usage": {"prompt_tokens": 7000, "completion_tokens": 50,
+                      "prompt_tokens_details": {"cached_tokens": 6000}},
+            "choices": [{"message": {"content": "secret customer words"}}]}
+    GroqProvider._log_usage(response, data)
+    text = caplog.text
+    assert "prompt=7000" in text and "cached=6000" in text
+    assert "remaining_tokens_this_minute=1234" in text
+    assert "secret customer words" not in text
+
+
+def test_live_mode_hides_demo_only_tools_from_the_model():
+    from backend.orchestrator.services.agent_service import _LIVE_HIDDEN_TOOLS
+
+    assert _LIVE_HIDDEN_TOOLS == {"search_properties", "recommend_properties", "get_property_details"}

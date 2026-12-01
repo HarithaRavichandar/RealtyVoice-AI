@@ -710,6 +710,9 @@ async def _chat_with_retry(
 
 
 _DEMO_ONLY_TOOLS = {"recommend_properties", "get_property_details"}
+# Not offered to the model in live mode (an ordinary search is sent to live
+# search by the backend anyway, so offering it only costs tokens).
+_LIVE_HIDDEN_TOOLS = _DEMO_ONLY_TOOLS | {"search_properties"}
 _LIVE_PASSTHROUGH_KEYS = (
     "location", "property_type", "configuration",
     "min_budget", "max_budget", "possession_before",
@@ -927,6 +930,14 @@ async def run_agent_loop(
     # property searches to live search and withholds the demo-only tools.
     demo_allowed = _demo_allowed(session, conversation_id, incoming_message)
     live_enforced = not demo_allowed
+    if live_enforced:
+        # The model is not offered tools it may not use in live mode. This also
+        # shrinks every request, which matters on a small token allowance.
+        tool_definitions = [
+            tool
+            for tool in tool_definitions
+            if getattr(tool, "name", None) not in _LIVE_HIDDEN_TOOLS
+        ]
     saved_location = (
         _get_current_requirements(session, conversation_id).location
         if live_enforced
