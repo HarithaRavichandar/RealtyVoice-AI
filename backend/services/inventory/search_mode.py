@@ -90,5 +90,18 @@ def is_property_search_intent(text: str, *, prior_live_search: bool = False) -> 
     return False
 
 
+_MORE_RESULTS = re.compile(
+    r"\b(?:show|see|give|get|load|fetch|bring)\b[^.?!]{0,20}\bmore\b"
+    r"|\bmore\s+(?:results?|options?|listings?|properties|flats?|homes?|apartments?)\b"
+    r"|\bany\s+more\b|\bnext\s+page\b",
+    re.IGNORECASE,
+)
+
+
+def is_more_results_request(text: str) -> bool:
+    """Whether the message asks to see more results of the search just shown."""
+    return bool(text and _MORE_RESULTS.search(text))
+
+
 def mentions_a_place(text: str) -> bool:
     return bool(text and _PLACE.search(text))

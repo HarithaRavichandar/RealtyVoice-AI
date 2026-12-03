@@ -162,3 +162,49 @@ def test_tool_schemas_are_compacted_without_losing_meaning():
                            "properties": {"title": {"type": "string", "title": "T"}}})
     assert "title" in kept["properties"] and "title" not in kept
     assert kept["properties"]["title"] == {"type": "string"}
+
+
+import pytest
+
+
+@pytest.mark.parametrize("text", [
+    "show me more", "Show more", "can you show me more options", "any more?",
+    "more results please", "next page", "see more listings", "give me more flats",
+])
+def test_more_results_requests_are_recognised(text):
+    from backend.services.inventory.search_mode import is_more_results_request
+
+    assert is_more_results_request(text)
+
+
+@pytest.mark.parametrize("text", [
+    "2 BHK in Whitefield", "I need more bedrooms", "what is RERA", "show me the price",
+    "hospitals near Whitefield", "",
+])
+def test_other_messages_are_not_more_results_requests(text):
+    from backend.services.inventory.search_mode import is_more_results_request
+
+    assert not is_more_results_request(text)
+
+
+def test_show_more_is_forced_when_the_model_answers_without_searching(chat, live_mode):  # noqa: F811
+    provider = live_mode()
+    sid = chat.new_session()
+    args = {"location": "Whitefield", "configuration": "2 BHK"}
+    chat.turn(sid, "Find a 2 BHK in Whitefield", tool("search_live_properties", args), say("One."))
+    # The model first answers from memory; the backend makes it search page 2.
+    chat.turn(sid, "show me more", say("There are no more listings."),
+              tool("search_live_properties", {**args, "page": 2}), say("Here are more."))
+    assert [c.page for c in provider.calls] == [1, 2]
+
+
+def test_show_more_never_ends_with_an_unsearched_claim(chat, live_mode):  # noqa: F811
+    from backend.orchestrator.services.agent_service import NO_MORE_RESULTS_REPLY
+
+    provider = live_mode()
+    sid = chat.new_session()
+    args = {"location": "Whitefield", "configuration": "2 BHK"}
+    chat.turn(sid, "Find a 2 BHK in Whitefield", tool("search_live_properties", args), say("One."))
+    r = chat.turn(sid, "show me more", say("No more listings exist."), say("Credits are used up."))
+    assert [c.page for c in provider.calls] == [1]
+    assert r["reply"] == NO_MORE_RESULTS_REPLY
