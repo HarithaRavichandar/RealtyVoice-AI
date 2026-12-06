@@ -259,11 +259,18 @@ def test_prompt_matches_the_trimmed_checks():
 
 
 def test_prompt_attributes_live_results_accurately():
-    squash = " ".join(SYSTEM_PROMPT.split())
-    assert "fetched through the API.SH data service" in squash
-    assert 'Never call them official' in squash
-    assert "how many are shown out of the total" in squash
-    assert "possession is not stated" in squash
+    from backend.orchestrator.services.agent_service import LIVE_SYSTEM_PROMPT
+
+    for prompt_text in (SYSTEM_PROMPT, LIVE_SYSTEM_PROMPT):
+        squash = " ".join(prompt_text.split())
+        assert "live listings fetched through configured data services" in squash
+        assert 'use its "source" field' in squash
+        assert "mention its url if present" in squash
+        assert "Never call them official" in squash
+        assert "portal's official API" in squash
+        assert "the 99acres API" not in squash
+        assert "how many are shown out of the total" in squash
+        assert "possession is not stated" in squash
 
 
 def test_prompt_keeps_earlier_rules():
@@ -972,6 +979,27 @@ def test_live_listing_cards_collected_from_live_results_only():
     assert cards[0].fetched_at == "2026-11-29T10:00:00+00:00"
     assert cards[0].inventory == "live"
     assert "API.SH" in cards[0].source
+
+
+def test_live_item_and_card_forward_bedrooms_min_without_assuming_exact_bedrooms():
+    from backend.orchestrator.router import _collect_live_listings
+    from backend.orchestrator.services.tool_executor import _live_item
+
+    item = _live_item({
+        "ref": {"external_id": "nb-4p"},
+        "source_label": "NoBroker listing (via the API.SH data service)",
+        "title": "4+ BHK (Sumadhura Elite)",
+        "bedrooms": None,
+        "bedrooms_min": 4,
+    })
+    assert "bedrooms" not in item
+    assert item["bedrooms_min"] == 4
+
+    (card,) = _collect_live_listings([
+        {"tool_name": "search_live_properties", "result": {"inventory": "live", "items": [item]}}
+    ])
+    assert card.bedrooms is None
+    assert card.bedrooms_min == 4
 
 
 # --------------------------------------------------

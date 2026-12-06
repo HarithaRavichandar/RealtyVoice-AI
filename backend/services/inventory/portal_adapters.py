@@ -21,13 +21,16 @@ Magicbricks (API.SH)
   every listing is re-checked locally.
 
 NoBroker (API.SH)
-  Verified: ``GET https://api.api.sh/nobroker/v1/search``; ``city``, ``kind``,
-  ``sort`` and ``page`` appear in the page's own example; 1 credit per search;
-  the record fields read below. Owners' names and contacts are never returned.
-  Not verified: which value of ``kind`` asks for homes to BUY (the page only
-  shows ``rent``), and how to name a place inside a city. So a sale search is
-  refused until ``NOBROKER_SALE_KIND`` is set, and the place is filtered
-  locally.
+  Verified from API.SH documentation (https://api.sh/nobroker-api and
+  https://api.sh/docs/nobroker-search): ``GET https://api.api.sh/nobroker/v1/search``;
+  header ``x-api-key``; ``city``, ``location`` (neighbourhood/area), ``kind``
+  (``rent``, ``buy``, ``commercial_rent``, ``commercial_buy``; ``buy`` is used
+  for residential sale searches), and ``page``; 1 credit per search; the record
+  fields read below. Owners' names and contacts are never returned.
+  Not verified: actual live response behavior in our application has not yet
+  been smoke-tested against a real account, and NoBroker has no official public
+  developer API (commercial/production permission is not independently
+  established). Locality filtering is still applied locally as a defensive check.
 
 Square Yards (Scrappa)
   Verified: ``GET https://scrappa.co/api/squareyards/v1/search``; header
@@ -86,7 +89,7 @@ from .normalize import (
     _text,
     parse_iso_datetime,
 )
-from .validation import bedrooms_from_configuration
+from .validation import bedrooms_from_configuration, bedrooms_min_from_configuration
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +211,12 @@ def normalize_magicbricks_record(
     plot_area = _number(record.get("plot_area"))
     plot_unit_text, _ = _normalized_area_unit(record.get("plot_area_unit"))
     possession_text = _text(record.get("possession"))
+    # Parse bedrooms: use explicit bedrooms field if present, otherwise parse from type field
+    bedrooms = _int(record.get("bedrooms"))
+    type_text = _text(record.get("type"))
+    if bedrooms is None:
+        bedrooms = bedrooms_from_configuration(type_text)
+    bedrooms_min = bedrooms_min_from_configuration(type_text)
     return NormalizedProperty(
         ref=SourceRef(MAGICBRICKS_SOURCE, RecordKind.PROPERTY, external_id),
         inventory=Inventory.LIVE,
@@ -220,7 +229,8 @@ def normalize_magicbricks_record(
         currency=_text(record.get("currency")),
         price_text=_text(record.get("price_text")),
         price_per_sqft=_int(record.get("price_per_sqft")),
-        bedrooms=_int(record.get("bedrooms")),
+        bedrooms=bedrooms,
+        bedrooms_min=bedrooms_min,
         bathrooms=_int(record.get("bathrooms")),
         balconies=_int(record.get("balconies")),
         area_text=area_text,
@@ -258,6 +268,9 @@ def normalize_nobroker_record(
     if not external_id:
         raise NormalizationError("record has no id")
     size = _number(record.get("size_sqft"))
+    type_text = _text(record.get("type"))
+    bedrooms = bedrooms_from_configuration(type_text)
+    bedrooms_min = bedrooms_min_from_configuration(type_text)
     return NormalizedProperty(
         ref=SourceRef(NOBROKER_SOURCE, RecordKind.PROPERTY, external_id),
         inventory=Inventory.LIVE,
@@ -269,7 +282,8 @@ def normalize_nobroker_record(
         property_type_text=None,
         price=_money(record.get("price")),
         currency="INR" if _money(record.get("price")) is not None else None,
-        bedrooms=bedrooms_from_configuration(_text(record.get("type"))),
+        bedrooms=bedrooms,
+        bedrooms_min=bedrooms_min,
         bathrooms=_int(record.get("bathrooms")),
         balconies=_int(record.get("balconies")),
         # The page does not say which area measure ``size_sqft`` is.
@@ -298,6 +312,20 @@ def normalize_squareyards_record(
     area = _number(record.get("area"))
     unit = (_text(record.get("area_unit")) or "").lower()
     area_text = f"{record.get('area')} {unit}".strip() if area is not None and unit else None
+    # Preserve valid numeric bedrooms first; fall back to unit_type (e.g., "2 BHK", "4+ BHK")
+    # only when an exact integer count is unavailable.
+    exact_bedrooms = _int(record.get("bedrooms"))
+    unit_type = _text(record.get("unit_type"))
+    bedrooms = (
+        exact_bedrooms
+        if exact_bedrooms is not None
+        else bedrooms_from_configuration(unit_type)
+    )
+    bedrooms_min = (
+        bedrooms_min_from_configuration(unit_type)
+        if bedrooms is None
+        else None
+    )
     return NormalizedProperty(
         ref=SourceRef(SQUAREYARDS_SOURCE, RecordKind.PROPERTY, external_id),
         inventory=Inventory.LIVE,
@@ -309,7 +337,8 @@ def normalize_squareyards_record(
         price=_money(record.get("price")),
         currency=_text(record.get("currency")),
         price_text=_text(record.get("price_display")),
-        bedrooms=_int(record.get("bedrooms")),
+        bedrooms=bedrooms,
+        bedrooms_min=bedrooms_min,
         bathrooms=_int(record.get("bathrooms")),
         # The page does not say which area measure ``area`` is.
         area_text=area_text,
@@ -573,8 +602,11 @@ class MagicbricksProvider(_PortalProvider):
         return (listing.purpose or "sale").strip().lower() == "sale"
 
 
+_NOBROKER_SALE_PURPOSES = frozenset({"SELL", "SALE", "BUY"})
+
+
 class NoBrokerProvider(_PortalProvider):
-    """NoBroker listings relayed by API.SH. Sale searches need ``sale_kind``."""
+    """NoBroker residential sale listings relayed by API.SH."""
 
     source_name = NOBROKER_SOURCE
     portal = "nobroker"
@@ -586,22 +618,18 @@ class NoBrokerProvider(_PortalProvider):
         api_key: str,
         *,
         base_url: str = NOBROKER_BASE_URL,
-        sale_kind: str = "",
         **kw: Any,
     ) -> None:
         super().__init__(api_key, base_url=base_url, **kw)
-        self._sale_kind = (sale_kind or "").strip()
 
     def build_params(self, criteria: SearchCriteria) -> Dict[str, str]:
-        city, _locality = split_location(criteria.location)
+        city, locality = split_location(criteria.location)
         if not city:
             raise InventoryRequestError("a city is required for a NoBroker search")
-        if not self._sale_kind:
-            raise InventoryConfigError(
-                "NOBROKER_SALE_KIND is not set: the pasted NoBroker page only shows "
-                "kind=rent, so the value that asks for homes to buy is not verified"
-            )
-        params: Dict[str, str] = {"city": city, "kind": self._sale_kind}
+        params: Dict[str, str] = {"city": city}
+        if locality:
+            params["location"] = locality
+        params["kind"] = "buy"
         if criteria.page > 1:
             params["page"] = str(int(criteria.page))
         return params
@@ -616,8 +644,9 @@ class NoBrokerProvider(_PortalProvider):
         return normalize_nobroker_record(record, fetched_at=fetched_at, cached=cached)
 
     def _record_purpose_ok(self, listing: NormalizedProperty) -> bool:
-        # Rent records (kind "RENT") are never shown as homes for sale.
-        return (listing.purpose or "").strip().upper() != "RENT"
+        # Only explicit residential sale kinds are kept; RENT, missing, or
+        # unexpected values are excluded rather than assumed to be for sale.
+        return (listing.purpose or "").strip().upper() in _NOBROKER_SALE_PURPOSES
 
 
 class SquareYardsProvider(_PortalProvider):

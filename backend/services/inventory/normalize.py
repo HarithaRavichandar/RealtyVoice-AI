@@ -23,6 +23,7 @@ from .models import (
     RecordKind,
     SourceRef,
 )
+from .validation import bedrooms_from_configuration, bedrooms_min_from_configuration
 
 APISH_SOURCE = "apish_99acres"
 # Deliberately not "official": the data is relayed by a third-party service.
@@ -158,6 +159,21 @@ def normalize_property_record(
     # an object here it is a different shape: ignore it, do not parse it.
     price_text = _text(record.get("price_text"))
 
+    # Preserve numeric bedrooms when provided; fall back to configuration text
+    # (e.g., "2 BHK", "4+ BHK") only when an exact integer count is unavailable.
+    exact_bedrooms = _int(record.get("bedrooms"))
+    type_text = _text(record.get("type"))
+    bedrooms = (
+        exact_bedrooms
+        if exact_bedrooms is not None
+        else bedrooms_from_configuration(type_text)
+    )
+    bedrooms_min = (
+        bedrooms_min_from_configuration(type_text)
+        if bedrooms is None
+        else None
+    )
+
     return NormalizedProperty(
         ref=SourceRef(source, RecordKind.PROPERTY, external_id),
         inventory=Inventory.LIVE,
@@ -173,7 +189,8 @@ def normalize_property_record(
         # A number on properties; a formatted string on projects. Strings are
         # not parsed.
         price_per_sqft=_int(record.get("price_per_sqft")),
-        bedrooms=_int(record.get("bedrooms")),
+        bedrooms=bedrooms,
+        bedrooms_min=bedrooms_min,
         bathrooms=_int(record.get("bathrooms")),
         balconies=_int(record.get("balconies")),
         area_text=_text(record.get("area_text")),

@@ -91,6 +91,7 @@ class NormalizedProperty:
     price_per_sqft: Optional[int] = None
 
     bedrooms: Optional[int] = None
+    bedrooms_min: Optional[int] = None
     bathrooms: Optional[int] = None
     balconies: Optional[int] = None
     area_text: Optional[str] = None

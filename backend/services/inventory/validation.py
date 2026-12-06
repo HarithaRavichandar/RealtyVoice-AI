@@ -46,6 +46,7 @@ DOCUMENTED_TYPES = (
 _VERIFIED_TYPE_TEXT = {"apartment": "Residential Apartment"}
 
 _BHK = re.compile(r"^\s*(\d+)\s*[-‑–— ]?\s*bhk\s*$", re.IGNORECASE)
+_BHK_MIN = re.compile(r"^\s*(\d+)\s*\+\s*bhk\s*$", re.IGNORECASE)
 
 
 def documented_type(property_type: Optional[str]) -> Optional[str]:
@@ -57,10 +58,18 @@ def documented_type(property_type: Optional[str]) -> Optional[str]:
 
 
 def bedrooms_from_configuration(configuration: Optional[str]) -> Optional[int]:
-    """``"2 BHK"`` -> 2. Anything else (for example ``"Studio"``) -> ``None``."""
+    """``"2 BHK"`` -> 2. Anything else (for example ``"Studio"``, ``"4+ BHK"``) -> ``None``."""
     if not configuration:
         return None
     match = _BHK.match(configuration)
+    return int(match.group(1)) if match else None
+
+
+def bedrooms_min_from_configuration(configuration: Optional[str]) -> Optional[int]:
+    """``"4+ BHK"`` -> 4. Anything else -> ``None``."""
+    if not configuration:
+        return None
+    match = _BHK_MIN.match(configuration)
     return int(match.group(1)) if match else None
 
 
@@ -87,9 +96,39 @@ def check_bedrooms(listing: NormalizedProperty, configuration: Optional[str]) ->
     if not configuration:
         return NOT_REQUESTED
     wanted = bedrooms_from_configuration(configuration)
-    if wanted is None or listing.bedrooms is None:
+    wanted_min = bedrooms_min_from_configuration(configuration)
+
+    # If exact bedrooms are requested, match exact counts and exclude listings
+    # whose stated minimum (e.g., "4+ BHK") already exceeds the request.
+    if wanted is not None:
+        if listing.bedrooms is not None:
+            return MATCH if listing.bedrooms == wanted else MISMATCH
+        if listing.bedrooms_min is not None:
+            return MISMATCH if wanted < listing.bedrooms_min else UNKNOWN
         return UNKNOWN
-    return MATCH if listing.bedrooms == wanted else MISMATCH
+
+    # If bedrooms is unknown but bedrooms_min is available (e.g., "4+ BHK")
+    if wanted_min is not None:
+        if listing.bedrooms is not None:
+            # Has exact bedroom count - compare against minimum
+            return MATCH if listing.bedrooms >= wanted_min else MISMATCH
+        elif listing.bedrooms_min is not None:
+            # Also has a minimum (e.g., another "4+ BHK" listing)
+            return MATCH if listing.bedrooms_min >= wanted_min else MISMATCH
+        else:
+            # No bedroom info at all
+            return UNKNOWN
+
+    # If both values are unknown, preserve existing UNKNOWN behavior
+    if listing.bedrooms is None and listing.bedrooms_min is None:
+        return UNKNOWN
+
+    # Has bedrooms_min but not wanted_min (shouldn't happen, but handle gracefully)
+    if listing.bedrooms_min is not None:
+        return UNKNOWN
+
+    # Has exact bedrooms but no wanted/min
+    return UNKNOWN
 
 
 def check_property_type(listing: NormalizedProperty, property_type: Optional[str]) -> str:

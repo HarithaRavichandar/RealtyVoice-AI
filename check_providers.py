@@ -10,7 +10,7 @@ Never prints API keys. Reads keys the same way the app does (backend.config).
 
     python check_providers.py                       # dry run, all three
     python check_providers.py --provider magicbricks --yes
-    python check_providers.py --provider nobroker --nobroker-kind <value> --yes
+    python check_providers.py --provider nobroker --yes
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -132,6 +133,30 @@ def _int_or_none(value: Any) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+_SAFE_PURPOSE_RE = re.compile(r"^[A-Za-z0-9 _-]{1,32}$")
+
+
+def _purpose_diagnostic_token(record: Mapping[str, Any]) -> str:
+    """Return a safe, normalized purpose/kind token without exposing PII or arbitrary text."""
+    saw_null = False
+    for key in ("purpose", "kind"):
+        if key not in record:
+            continue
+        val = record.get(key)
+        if val is None:
+            saw_null = True
+            continue
+        if isinstance(val, str):
+            text = val.strip()
+            if not text:
+                return "<empty>"
+            if _SAFE_PURPOSE_RE.fullmatch(text):
+                return text.upper()
+            return "<unexpected_string>"
+        return f"<non_str:{type(val).__name__}>"
+    return "<null>" if saw_null else "<missing>"
+
+
 def build_diagnostic_entry(event: Mapping[str, Any]) -> Dict[str, Any]:
     """Build a sanitized, allowlisted diagnostic summary from one provider call."""
     from backend.services.inventory.normalize import _id_text, _text
@@ -141,6 +166,7 @@ def build_diagnostic_entry(event: Mapping[str, Any]) -> Dict[str, Any]:
     captured_at = datetime.now(timezone.utc).isoformat()
     records_out: List[Dict[str, Any]] = []
     exclusions_out: List[Dict[str, Any]] = []
+    purpose_counts: Dict[str, int] = {}
 
     for item in event.get("records") or []:
         index = item.get("index")
@@ -148,6 +174,7 @@ def build_diagnostic_entry(event: Mapping[str, Any]) -> Dict[str, Any]:
         reason = item.get("reason")
         rec = item.get("record")
         if not isinstance(rec, Mapping):
+            purpose_counts["<non_object>"] = purpose_counts.get("<non_object>", 0) + 1
             records_out.append({
                 "index": index,
                 "status": status,
@@ -159,6 +186,9 @@ def build_diagnostic_entry(event: Mapping[str, Any]) -> Dict[str, Any]:
                 "unknown_fields": {},
             })
             continue
+
+        token = _purpose_diagnostic_token(rec)
+        purpose_counts[token] = purpose_counts.get(token, 0) + 1
 
         rec_id = _id_text(rec.get("id"))
         rec_url = _safe_http_url(rec.get("url"))
@@ -204,6 +234,7 @@ def build_diagnostic_entry(event: Mapping[str, Any]) -> Dict[str, Any]:
         "next_page": _int_or_none(body.get("next_page")),
         "cached": body.get("cached") if isinstance(body.get("cached"), bool) else None,
         "credits_used": _int_or_none(body.get("credits_used")),
+        "purpose_counts": dict(sorted(purpose_counts.items())),
         "records": records_out,
         "locality_exclusions": exclusions_out,
     }
@@ -237,7 +268,6 @@ def write_diagnostics_atomic(dest: Path, payload: Mapping[str, Any]) -> None:
 
 def build_provider(
     name: str,
-    nobroker_kind: Optional[str] = None,
     diagnostic_hook: Optional[Callable[[Dict[str, Any]], None]] = None,
 ):
     from backend import config
@@ -259,7 +289,6 @@ def build_provider(
         return NoBrokerProvider(
             config.APISH_API_KEY,
             base_url=config.NOBROKER_BASE_URL,
-            sale_kind=nobroker_kind or config.NOBROKER_SALE_KIND,
             timeout=timeout,
             diagnostic_hook=diagnostic_hook,
         )
@@ -288,11 +317,10 @@ def field_gaps(listings: List[Any]) -> Dict[str, int]:
 async def run_one(
     name: str,
     criteria,
-    nobroker_kind: Optional[str],
     go: bool,
     diagnostic_hook: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> None:
-    provider = build_provider(name, nobroker_kind, diagnostic_hook=diagnostic_hook)
+    provider = build_provider(name, diagnostic_hook=diagnostic_hook)
     print(f"\n=== {name} ===")
     try:
         params = provider.build_params(criteria)
@@ -313,18 +341,22 @@ async def run_one(
         return
     finally:
         await provider.close()
-    print(f"listings kept: {len(result.listings)}  excluded: {dict(result.excluded)}")
+    from backend.services.inventory.service import InventorySearchService
+
+    filtered = InventorySearchService._postprocess(result, criteria, True)
+    print(f"raw provider listings: {len(result.listings)}  excluded: {dict(result.excluded)}")
+    print(f"after local filtering: {len(filtered.listings)}  excluded: {dict(filtered.excluded)}")
     print(f"upstream_total: {result.upstream_total}  next_page: {result.upstream_next_page}  "
           f"credits_used: {result.credits_used}  cached: {result.cached}")
     if result.notes:
         print(f"notes: {list(result.notes)}")
-    for item in result.listings[:3]:
+    for item in filtered.listings[:3]:
         print("  -", {f: getattr(item, f, None) for f in ("title", "price_text", "price",
               "bedrooms", "area_text", "locality", "possession_text")})
-    if result.listings:
-        gaps = field_gaps(list(result.listings))
+    if filtered.listings:
+        gaps = field_gaps(list(filtered.listings))
         empty = {k: v for k, v in gaps.items() if v}
-        print(f"fields empty (count of {len(result.listings)}): {empty or 'none'}")
+        print(f"fields empty (count of {len(filtered.listings)}): {empty or 'none'}")
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -332,8 +364,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--provider", choices=PROVIDERS + ("all",), default="all")
     ap.add_argument("--location", default="Whitefield, Bangalore")
     ap.add_argument("--configuration", default="2 BHK")
-    ap.add_argument("--nobroker-kind", default=None,
-                    help="value of NoBroker's `kind` that means buy (from the playground)")
     ap.add_argument("--yes", action="store_true", help="actually spend one call per portal")
     ap.add_argument(
         "--dump-diagnostics",
@@ -373,7 +403,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     async def go() -> None:
         for name in names:
-            await run_one(name, criteria, args.nobroker_kind, args.yes, diagnostic_hook=hook)
+            await run_one(name, criteria, args.yes, diagnostic_hook=hook)
 
     asyncio.run(go())
     if diag_dest is not None and captured:

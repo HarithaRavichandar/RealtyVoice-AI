@@ -222,10 +222,6 @@ MAGICBRICKS_BASE_URL = os.getenv(
 NOBROKER_BASE_URL = os.getenv(
     "NOBROKER_BASE_URL", "https://api.api.sh/nobroker/v1"
 ).rstrip("/")
-# The value of NoBroker's ``kind`` parameter that asks for homes to BUY. The
-# provider page only shows ``rent``, so this stays empty (sale searches refused)
-# until it is confirmed in the API.SH playground.
-NOBROKER_SALE_KIND = os.getenv("NOBROKER_SALE_KIND", "").strip()
 # Square Yards is relayed by Scrappa, with its own key.
 SCRAPPA_API_KEY = os.getenv("SCRAPPA_API_KEY", "").strip()
 SQUAREYARDS_BASE_URL = os.getenv(
@@ -278,7 +274,6 @@ __all__ = [
     "PROVIDER_SQUAREYARDS_ENABLED",
     "MAGICBRICKS_BASE_URL",
     "NOBROKER_BASE_URL",
-    "NOBROKER_SALE_KIND",
     "SCRAPPA_API_KEY",
     "SQUAREYARDS_BASE_URL",
     "PROVIDER_DAILY_CREDIT_LIMIT",

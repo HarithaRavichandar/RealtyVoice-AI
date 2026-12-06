@@ -68,11 +68,11 @@ PROVIDER_SPECS: Mapping[str, ProviderSpec] = {
     "nobroker": ProviderSpec(
         "nobroker", "NoBroker", "API.SH", "PROVIDER_NOBROKER_ENABLED",
         ComplianceStatus.DOCUMENTATION_VERIFIED, True,
-        "Built from the API.SH NoBroker page. The page only shows kind=rent, so "
-        "sale searches are refused until NOBROKER_SALE_KIND is set; the page "
-        "does not name the parameter for a place inside a city, so the place is "
-        "filtered locally and small localities will return little. Owner "
-        "contacts are never returned. Never run against a live account.",
+        "Request parameters (city, location, kind=buy, page) are verified from "
+        "the API.SH NoBroker documentation. Owner contacts are never returned. "
+        "Not yet smoke-tested against a live account; NoBroker has no official "
+        "public developer API, and commercial/production permission is not "
+        "independently established.",
     ),
     "squareyards": ProviderSpec(
         "squareyards", "Square Yards", "Scrappa", "PROVIDER_SQUAREYARDS_ENABLED",

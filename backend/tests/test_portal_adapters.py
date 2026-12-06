@@ -306,41 +306,103 @@ def nb_body(*records):
             "results": list(records), "cached": False, "credits_used": 1}
 
 
-def test_nobroker_sale_search_is_refused_until_the_buy_value_is_set():
-    calls = []
-    p = NoBrokerProvider(KEY, client=client(lambda r: calls.append(r) or httpx.Response(200)))
-    with pytest.raises(InventoryConfigError) as exc:
-        run(p.search(SearchCriteria(location="Bangalore")))
-    assert "NOBROKER_SALE_KIND" in str(exc.value) and calls == []
-
-
-def test_nobroker_never_shows_rent_records_as_homes_for_sale():
+def test_nobroker_sale_search_sends_kind_buy_and_city_locality_params():
     sale = dict(NB_RENT, id="s1", kind="SELL", rent=None, price=9500000,
                 title="2 BHK Flat for Sale", type="2 BHK", locality="Whitefield")
     seen = {}
 
     def handler(request):
-        seen.update(dict(request.url.params))
-        return httpx.Response(200, json=nb_body(NB_RENT, sale))
+        seen["url"] = str(request.url)
+        seen["key"] = request.headers.get("x-api-key")
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json=nb_body(sale))
 
-    p = NoBrokerProvider(KEY, sale_kind="SELL", client=client(handler))
-    r = run(p.search(SearchCriteria(location="Bangalore")))
-    assert seen == {"city": "bangalore", "kind": "SELL"}
+    p = NoBrokerProvider(KEY, client=client(handler))
+    r = run(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+    assert seen["key"] == KEY and KEY not in seen["url"]
+    assert seen["url"].startswith("https://api.api.sh/nobroker/v1/search?")
+    assert seen["params"] == {
+        "city": "bangalore", "location": "Whitefield", "kind": "buy",
+    }
     (item,) = r.listings
     assert item.ref.external_id == "s1" and item.price == Decimal(9500000)
     assert item.bedrooms == 2 and item.area_text == "450 sq ft"
-    assert r.excluded == {EXCLUDED_WRONG_PURPOSE: 1}
 
 
-def test_nobroker_filters_the_place_locally_because_the_param_is_unknown():
+def test_nobroker_city_only_omits_location_and_page_sent_only_after_page_one():
+    p = NoBrokerProvider(KEY, client=client(lambda r: httpx.Response(200, json=nb_body())))
+    assert p.build_params(SearchCriteria(location="Bangalore")) == {
+        "city": "bangalore", "kind": "buy",
+    }
+    assert p.build_params(SearchCriteria(location="Bangalore", page=2)) == {
+        "city": "bangalore", "kind": "buy", "page": "2",
+    }
+    with pytest.raises(InventoryRequestError):
+        p.build_params(SearchCriteria(location="Whitefield"))
+
+
+def test_nobroker_retains_sale_and_excludes_rent_missing_and_unexpected_purposes():
+    sale_sell = dict(NB_RENT, id="s1", kind="SELL", rent=None, price=9500000,
+                     title="2 BHK Flat for Sale", type="2 BHK", locality="Whitefield")
+    sale_buy = dict(sale_sell, id="s2", kind="buy")
+    missing_kind = dict(sale_sell, id="u1", kind=None)
+    unexpected_kind = dict(sale_sell, id="u2", kind="COMMERCIAL_RENT")
+    p = NoBrokerProvider(
+        KEY,
+        client=client(lambda r: httpx.Response(
+            200, json=nb_body(NB_RENT, sale_sell, sale_buy, missing_kind, unexpected_kind)
+        )),
+    )
+    r = run(p.search(SearchCriteria(location="Bangalore")))
+    assert [l.ref.external_id for l in r.listings] == ["s1", "s2"]
+    assert r.excluded == {EXCLUDED_WRONG_PURPOSE: 3}
+
+
+def test_nobroker_filters_the_place_locally_as_a_defensive_check():
     sale = dict(NB_RENT, id="s1", kind="SELL", price=9500000, locality="Whitefield")
     away = dict(sale, id="s2", locality="Arekere")
     p = NoBrokerProvider(
-        KEY, sale_kind="SELL", client=client(lambda r: httpx.Response(200, json=nb_body(sale, away)))
+        KEY, client=client(lambda r: httpx.Response(200, json=nb_body(sale, away)))
     )
     r = run(p.search(SearchCriteria(location="Whitefield, Bangalore")))
     assert [l.ref.external_id for l in r.listings] == ["s1"]
     assert r.excluded == {EXCLUDED_LOCALITY_NOT_MATCHED: 1}
+
+
+def test_nobroker_four_plus_bhk_excluded_from_2bhk_and_3bhk_but_unknown_for_4bhk():
+    from backend.services.inventory.service import InventorySearchService
+    from backend.services.inventory.validation import MISMATCH, UNKNOWN, check_bedrooms
+
+    two_bhk = dict(NB_RENT, id="n2", kind="SELL", price=9000000, type="2 BHK", locality="Whitefield")
+    four_plus = dict(NB_RENT, id="n4p", kind="SELL", price=36200000, type="4+ BHK", locality="Whitefield")
+    missing_type = dict(NB_RENT, id="n_none", kind="SELL", price=8000000, type=None, locality="Whitefield")
+
+    p = NoBrokerProvider(
+        KEY, client=client(lambda r: httpx.Response(200, json=nb_body(two_bhk, four_plus, missing_type)))
+    )
+    raw = run(p.search(SearchCriteria(location="Whitefield, Bangalore", configuration="2 BHK")))
+    by_id = {item.ref.external_id: item for item in raw.listings}
+
+    assert by_id["n2"].bedrooms == 2 and by_id["n2"].bedrooms_min is None
+    assert by_id["n4p"].bedrooms is None and by_id["n4p"].bedrooms_min == 4
+    assert by_id["n_none"].bedrooms is None and by_id["n_none"].bedrooms_min is None
+
+    assert check_bedrooms(by_id["n4p"], "2 BHK") == MISMATCH
+    assert check_bedrooms(by_id["n4p"], "3 BHK") == MISMATCH
+    assert check_bedrooms(by_id["n4p"], "4 BHK") == UNKNOWN
+    assert check_bedrooms(by_id["n_none"], "2 BHK") == UNKNOWN
+
+    filtered_2 = InventorySearchService._postprocess(
+        raw, SearchCriteria(location="Whitefield, Bangalore", configuration="2 BHK"), True
+    )
+    assert [l.ref.external_id for l in filtered_2.listings] == ["n2", "n_none"]
+    assert filtered_2.excluded == {"bedrooms_mismatch": 1}
+
+    filtered_3 = InventorySearchService._postprocess(
+        raw, SearchCriteria(location="Whitefield, Bangalore", configuration="3 BHK"), True
+    )
+    assert [l.ref.external_id for l in filtered_3.listings] == ["n_none"]
+    assert filtered_3.excluded == {"bedrooms_mismatch": 2}
 
 
 # ---------------------------------------------------------------- Square Yards
@@ -405,6 +467,27 @@ def test_squareyards_bad_shape_is_a_response_error():
     p = SquareYardsProvider(KEY, client=client(lambda r: httpx.Response(200, json={"success": True})))
     with pytest.raises(InventoryResponseError):
         run(p.search(SearchCriteria(location="Mumbai")))
+
+
+def test_squareyards_bedroom_normalization_preserves_numeric_and_parses_four_plus():
+    numeric_no_unit = dict(SY_ITEM, id=101, bedrooms=3, unit_type=None)
+    numeric_conflicting = dict(SY_ITEM, id=102, bedrooms=3, unit_type="2 BHK")
+    four_plus = dict(SY_ITEM, id=103, bedrooms=None, unit_type="4+ BHK")
+    missing_both = dict(SY_ITEM, id=104, bedrooms=None, unit_type=None)
+    p = SquareYardsProvider(
+        KEY,
+        client=client(
+            lambda r: httpx.Response(
+                200, json=sy_body(numeric_no_unit, numeric_conflicting, four_plus, missing_both)
+            )
+        ),
+    )
+    r = run(p.search(SearchCriteria(location="Nahur, Mumbai")))
+    by_id = {l.ref.external_id: l for l in r.listings}
+    assert by_id["101"].bedrooms == 3 and by_id["101"].bedrooms_min is None
+    assert by_id["102"].bedrooms == 3 and by_id["102"].bedrooms_min is None
+    assert by_id["103"].bedrooms is None and by_id["103"].bedrooms_min == 4
+    assert by_id["104"].bedrooms is None and by_id["104"].bedrooms_min is None
 
 
 # ------------------------------------------------------------------- shared

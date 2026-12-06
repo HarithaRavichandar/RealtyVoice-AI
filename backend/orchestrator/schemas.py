@@ -108,6 +108,7 @@ class LiveListingCard(BaseModel):
     construction_status: Optional[str] = None
     property_type_text: Optional[str] = None
     bedrooms: Optional[int] = None
+    bedrooms_min: Optional[int] = None
     area_text: Optional[str] = None
     covered_area: Optional[float] = None
     covered_area_unit: Optional[str] = None

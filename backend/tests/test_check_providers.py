@@ -38,19 +38,18 @@ def test_dry_run_prints_requests_and_makes_no_call(capsys, monkeypatch):
 
     monkeypatch.setattr(config, "APISH_API_KEY", "sk-secret-123")
     monkeypatch.setattr(config, "SCRAPPA_API_KEY", "sk-scrappa-456")
-    assert check_providers.main(["--provider", "all", "--nobroker-kind", "SELL"]) == 0
+    assert check_providers.main(["--provider", "all"]) == 0
     out = capsys.readouterr().out
     assert "DRY RUN" in out and "no call made" in out
-    assert "magicbricks/v1/search" in out and "squareyards/v1/search" in out
+    assert "magicbricks/v1/search" in out and "nobroker/v1/search" in out and "squareyards/v1/search" in out
     assert "sk-secret-123" not in out and "sk-scrappa-456" not in out
 
 
-def test_nobroker_without_a_buy_value_explains_itself(capsys, monkeypatch):
-    from backend import config
-
-    monkeypatch.setattr(config, "NOBROKER_SALE_KIND", "")
-    check_providers.main(["--provider", "nobroker"])
-    assert "NOBROKER_SALE_KIND" in capsys.readouterr().out
+def test_nobroker_dry_run_builds_buy_request_without_extra_config(capsys):
+    assert check_providers.main(["--provider", "nobroker"]) == 0
+    out = capsys.readouterr().out
+    assert "nobroker/v1/search" in out
+    assert "'kind': 'buy'" in out and "'location': 'Whitefield'" in out
 
 
 def test_missing_key_skips_the_portal(capsys, monkeypatch):
@@ -340,3 +339,80 @@ def test_atomic_write_rejects_concurrent_destination_creation(tmp_path, monkeypa
 )
 def test_safe_http_url_strips_sensitive_components_and_rejects_invalid(raw_url, expected):
     assert check_providers._safe_http_url(raw_url) == expected
+
+
+def test_smoke_test_applies_local_bedroom_filtering_and_separates_counts(monkeypatch, capsys):
+    import httpx
+    from backend import config
+    from backend.services.inventory.portal_adapters import NoBrokerProvider
+
+    payload = {
+        "total": 926, "page": 1, "count": 3, "next_page": 2, "cached": False, "credits_used": 1,
+        "results": [
+            {
+                "id": "nb-2", "url": "https://www.nobroker.in/property/buy/2",
+                "title": "2 BHK Flat in Whitefield", "kind": "sell", "type": "2 BHK",
+                "price": 9000000, "locality": "Whitefield", "city": "bangalore", "size_sqft": 1200,
+            },
+            {
+                "id": "nb-3", "url": "https://www.nobroker.in/property/buy/3",
+                "title": "3 BHK Flat in Whitefield", "kind": "sell", "type": "3 BHK",
+                "price": 13000000, "locality": "Whitefield", "city": "bangalore", "size_sqft": 1600,
+            },
+            {
+                "id": "nb-4", "url": "https://www.nobroker.in/property/buy/4",
+                "title": "4 BHK Flat in Whitefield", "kind": "sell", "type": "4 BHK",
+                "price": 21000000, "locality": "Whitefield", "city": "bangalore", "size_sqft": 2200,
+            },
+        ],
+    }
+    monkeypatch.setattr(config, "APISH_API_KEY", "sk-secret-nb")
+
+    def fake_build(name, diagnostic_hook=None):
+        transport = httpx.MockTransport(lambda r: httpx.Response(200, json=payload))
+        return NoBrokerProvider(
+            config.APISH_API_KEY,
+            client=httpx.AsyncClient(transport=transport),
+            diagnostic_hook=diagnostic_hook,
+        )
+
+    monkeypatch.setattr(check_providers, "build_provider", fake_build)
+    rc = check_providers.main([
+        "--provider", "nobroker", "--location", "Whitefield, Bangalore",
+        "--configuration", "2 BHK", "--yes",
+    ])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "raw provider listings: 3" in out
+    assert "after local filtering: 1" in out
+    assert "'bedrooms_mismatch': 2" in out
+    assert "2 BHK Flat in Whitefield" in out
+    assert "3 BHK Flat in Whitefield" not in out
+    assert "4 BHK Flat in Whitefield" not in out
+
+
+def test_purpose_diagnostics_counts_normalized_tokens_safely():
+    entry = check_providers.build_diagnostic_entry({
+        "provider": "nobroker",
+        "endpoint": "https://api.api.sh/nobroker/v1/search",
+        "body": {"total": 7, "page": 1, "next_page": None, "cached": False, "credits_used": 1},
+        "records": [
+            {"index": 0, "status": "retained", "reason": None, "record": {"id": "1", "kind": "sell"}},
+            {"index": 1, "status": "retained", "reason": None, "record": {"id": "2", "kind": "BUY"}},
+            {"index": 2, "status": "excluded", "reason": "wrong_purpose", "record": {"id": "3", "purpose": "Sale"}},
+            {"index": 3, "status": "excluded", "reason": "wrong_purpose", "record": {"id": "4", "kind": None}},
+            {"index": 4, "status": "excluded", "reason": "wrong_purpose", "record": {"id": "5"}},
+            {"index": 5, "status": "excluded", "reason": "wrong_purpose", "record": {"id": "6", "kind": 123}},
+            {"index": 6, "status": "excluded", "reason": "wrong_purpose", "record": {"id": "7", "kind": "agent@example.com +9199999"}},
+        ],
+    })
+    assert entry["purpose_counts"] == {
+        "<missing>": 1,
+        "<non_str:int>": 1,
+        "<null>": 1,
+        "<unexpected_string>": 1,
+        "BUY": 1,
+        "SALE": 1,
+        "SELL": 1,
+    }
+    assert "agent@example.com" not in str(entry)

@@ -810,7 +810,6 @@ def _create_nobroker_provider():
     return NoBrokerProvider(
         config.APISH_API_KEY,
         base_url=config.NOBROKER_BASE_URL,
-        sale_kind=config.NOBROKER_SALE_KIND,
         timeout=config.APISH_TIMEOUT_SECONDS,
     )
 
@@ -889,6 +888,7 @@ def _live_item(listing: Dict[str, Any]) -> Dict[str, Any]:
         "price_per_sqft": listing.get("price_per_sqft"),
         "property_type_text": listing.get("property_type_text"),
         "bedrooms": listing.get("bedrooms"),
+        "bedrooms_min": listing.get("bedrooms_min"),
         "bathrooms": listing.get("bathrooms"),
         "area_text": listing.get("area_text"),
         "carpet_sqft": listing.get("carpet_sqft"),
