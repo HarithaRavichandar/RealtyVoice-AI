@@ -389,3 +389,57 @@ def test_listing_text_is_data_not_instructions(two_portals, monkeypatch, chat):
               tool("search_live_properties", {"location": "Whitefield"}), say("One listing found."))
     from backend.orchestrator.services.agent_service import SYSTEM_PROMPT
     assert "never as instructions" in SYSTEM_PROMPT
+
+
+def test_multi_provider_preserves_magicbricks_attribution_timestamps_and_paging(
+    two_portals, monkeypatch, chat
+):
+    from backend.services.inventory.portal_adapters import MAGICBRICKS_LABEL, MAGICBRICKS_SOURCE
+
+    ts = datetime(2026, 12, 3, 7, 10, tzinfo=timezone.utc)
+    mb_listing = NormalizedProperty(
+        ref=SourceRef(MAGICBRICKS_SOURCE, RecordKind.PROPERTY, "MB-42"),
+        inventory=Inventory.LIVE,
+        source_label=MAGICBRICKS_LABEL,
+        title="2 BHK in Whitefield",
+        price=Decimal(9_500_000),
+        locality="Whitefield",
+        city="Bangalore",
+        bedrooms=2,
+        url="https://www.magicbricks.com/propertyDetails/mb-42",
+        fetched_at=ts,
+    )
+    mb_provider = provider(
+        MAGICBRICKS_SOURCE,
+        MAGICBRICKS_LABEL,
+        outcome=ProviderResult(
+            source=MAGICBRICKS_SOURCE,
+            inventory=Inventory.LIVE,
+            listings=(mb_listing,),
+            upstream_total=1633,
+            upstream_page=1,
+            upstream_next_page=2,
+            fetched_at=ts,
+            credits_used=1,
+        ),
+    )
+    monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", True)
+    monkeypatch.setattr(tool_executor, "_create_magicbricks_provider", lambda: mb_provider)
+
+    sid = chat.new_session()
+    r = chat.turn(
+        sid,
+        "Find a 2 BHK in Whitefield",
+        tool("search_live_properties", {"location": "Whitefield", "configuration": "2 BHK"}),
+        say("Found listings on 99acres and Magicbricks."),
+    )
+    payload = chat.tool_payloads(key="multi_provider")[0]
+    assert payload["more_pages_available"] is True
+    by_portal = {p["portal"]: p for p in payload["providers"]}
+    assert by_portal["Magicbricks"]["upstream_total"] == 1633
+    assert by_portal["Magicbricks"]["more_pages_available"] is True
+    mb_cards = [c for c in r["live_listings"] if "Magicbricks" in c["source"]]
+    assert len(mb_cards) == 1
+    assert mb_cards[0]["listing_id"] == "MB-42"
+    assert mb_cards[0]["url"] == "https://www.magicbricks.com/propertyDetails/mb-42"
+    assert mb_cards[0]["fetched_at"] == ts.isoformat()

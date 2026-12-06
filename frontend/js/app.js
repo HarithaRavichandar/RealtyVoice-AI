@@ -983,7 +983,7 @@ function createLiveListingCard(listing) {
 
     appendPropertyField(card, "Price", price);
     appendPropertyField(card, "Price note", listing.price_note);
-    appendPropertyField(card, "Area", listing.area_text);
+    appendPropertyField(card, "Area", formatLiveArea(listing));
     appendPropertyField(card, "Status", listing.construction_status);
     appendPropertyField(card, "Furnishing", listing.furnishing);
     appendPropertyField(
@@ -1012,6 +1012,30 @@ function createLiveListingCard(listing) {
     }
 
     return card;
+}
+
+function formatLiveArea(listing) {
+    if (hasValue(listing.area_text)) {
+        return listing.area_text;
+    }
+    const formatUnit = raw => {
+        if (!hasValue(raw)) return "";
+        const compact = String(raw).trim().toLowerCase().replace(/[-\s.]/g, "");
+        return compact === "sqft" ? "sq ft" : String(raw).trim();
+    };
+    if (hasValue(listing.covered_area)) {
+        const unit = formatUnit(listing.covered_area_unit);
+        if (hasValue(unit)) {
+            return `${listing.covered_area} ${unit} covered`;
+        }
+    }
+    if (hasValue(listing.plot_area)) {
+        const unit = formatUnit(listing.plot_area_unit);
+        if (hasValue(unit)) {
+            return `${listing.plot_area} ${unit} plot`;
+        }
+    }
+    return null;
 }
 
 function formatDateTime(value) {

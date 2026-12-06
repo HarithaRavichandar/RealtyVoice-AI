@@ -172,6 +172,122 @@ def test_possession_parser_reads_only_the_documented_pattern():
     assert possession_from_magicbricks(None) is None
 
 
+def test_magicbricks_preserves_missing_optional_fields_as_none_and_keeps_provenance():
+    from datetime import datetime, timezone
+
+    sparse = {
+        "id": "99001122",
+        "url": "https://www.magicbricks.com/propertyDetails/sparse&id=99001122",
+        "title": "2 BHK Flat in Whitefield",
+        "purpose": "Sale",
+        "type": "Apartment",
+        "price": 9500000,
+        "price_text": "95 Lac",
+        "currency": "INR",
+        "bedrooms": 2,
+        "bathrooms": None,
+        "carpet_area": None,
+        "carpet_area_unit": None,
+        "covered_area": None,
+        "covered_area_unit": None,
+        "plot_area": None,
+        "plot_area_unit": None,
+        "floor": None,
+        "total_floors": None,
+        "furnishing": None,
+        "possession": None,
+        "locality": "Whitefield",
+        "city": "Bangalore",
+    }
+    body = mb_body(sparse, fetched_at="2026-12-03T07:10:00Z")
+    p = MagicbricksProvider(KEY, client=client(lambda r: httpx.Response(200, json=body)))
+    r = run(p.search(SearchCriteria(location="Whitefield, Bangalore", configuration="2 BHK")))
+    assert r.excluded == {}
+    (item,) = r.listings
+    assert item.ref.key == "apish_magicbricks:property:99001122"
+    assert item.url == sparse["url"]
+    assert item.source_label == "Magicbricks listing (via the API.SH data service)"
+    expected_ts = datetime(2026, 12, 3, 7, 10, tzinfo=timezone.utc)
+    assert r.fetched_at == expected_ts and item.fetched_at == expected_ts
+    assert item.bathrooms is None and item.area_text is None and item.carpet_sqft is None
+    assert item.floor is None and item.total_floors is None
+
+
+def test_magicbricks_reads_covered_area_plot_area_and_unit_variants():
+    carpet_dot = dict(MB_RECORD, id="1", carpet_area=1200, carpet_area_unit="Sq.Ft.", locality="Whitefield")
+    covered = dict(
+        MB_RECORD, id="2", carpet_area=None, carpet_area_unit=None,
+        covered_area=1450, covered_area_unit="Sq-ft", locality="Whitefield",
+        bathrooms=None, floor=None, total_floors=None, verified=True,
+    )
+    plot = dict(
+        MB_RECORD, id="3", carpet_area=None, carpet_area_unit=None,
+        covered_area=None, covered_area_unit=None,
+        plot_area=2400, plot_area_unit="sqft", locality="Whitefield",
+        verified=False,
+    )
+    missing_unit = dict(
+        MB_RECORD, id="4", carpet_area=None, carpet_area_unit=None,
+        covered_area=1450, covered_area_unit=None,
+        plot_area=None, plot_area_unit="sqft", locality="Whitefield",
+        verified="yes",  # wrong type: ignored
+    )
+    p = MagicbricksProvider(
+        KEY,
+        client=client(lambda r: httpx.Response(200, json=mb_body(carpet_dot, covered, plot, missing_unit))),
+    )
+    r = run(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+    by_id = {item.ref.external_id: item for item in r.listings}
+    assert by_id["1"].area_text == "1200 sq ft carpet" and by_id["1"].carpet_sqft == 1200.0
+    assert by_id["2"].area_text == "1450 sq ft covered" and by_id["2"].carpet_sqft is None
+    assert by_id["2"].covered_area == 1450.0 and by_id["2"].covered_area_unit == "Sq-ft"
+    assert by_id["2"].bathrooms is None and by_id["2"].floor is None and by_id["2"].total_floors is None
+    assert by_id["2"].verified is True
+    assert by_id["3"].area_text == "2400 sq ft plot" and by_id["3"].carpet_sqft is None
+    assert by_id["3"].plot_area == 2400.0 and by_id["3"].plot_area_unit == "sqft"
+    assert by_id["3"].verified is False
+    assert by_id["4"].area_text is None and by_id["4"].carpet_sqft is None
+    assert by_id["4"].covered_area == 1450.0 and by_id["4"].covered_area_unit is None
+    assert by_id["4"].plot_area is None and by_id["4"].plot_area_unit is None
+    assert by_id["4"].verified is None
+
+
+def test_magicbricks_locality_matching_preserves_conservative_rules():
+    kept = [
+        dict(MB_RECORD, id="k1", locality="Whitefield"),
+        dict(MB_RECORD, id="k2", locality="Whitefield, Bangalore"),
+        dict(MB_RECORD, id="k3", locality="White Field"),
+        dict(MB_RECORD, id="k4", locality="Whitefield Phase 2"),
+        dict(MB_RECORD, id="k5", locality="ITPL, Whitefield"),
+    ]
+    dropped = [
+        dict(MB_RECORD, id="d1", locality="Kadugodi"),
+        dict(MB_RECORD, id="d2", locality="Varthur"),
+        dict(MB_RECORD, id="d3", locality="Hagadur"),
+        dict(MB_RECORD, id="d4", locality="Hoodi"),
+        dict(MB_RECORD, id="d5", locality=None),
+    ]
+    p = MagicbricksProvider(
+        KEY, client=client(lambda r: httpx.Response(200, json=mb_body(*(kept + dropped))))
+    )
+    r = run(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+    assert [l.ref.external_id for l in r.listings] == ["k1", "k2", "k3", "k4", "k5"]
+    assert r.excluded == {EXCLUDED_LOCALITY_NOT_MATCHED: 5}
+
+
+def test_magicbricks_page_two_sends_page_param_and_reports_paging():
+    seen = {}
+
+    def handler(request):
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json=mb_body(MB_RECORD, page=2, total=1633, next_page=3))
+
+    p = MagicbricksProvider(KEY, client=client(handler))
+    r = run(p.search(SearchCriteria(location="Juhu, Mumbai", page=2)))
+    assert seen["params"]["page"] == "2"
+    assert r.upstream_page == 2 and r.upstream_total == 1633 and r.upstream_next_page == 3
+
+
 # ------------------------------------------------------------------ NoBroker
 
 NB_RENT = {

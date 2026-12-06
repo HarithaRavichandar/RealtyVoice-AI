@@ -452,6 +452,39 @@ describe("Live listing card", () => {
         assert.equal(findElements(bad, "a").length, 0);
         assert.equal(findElements(good, "a").length, 1);
     });
+
+    test("displays covered area with covered label when carpet area is absent", () => {
+        const viaText = createLiveListingCard({
+            title: "2 BHK in Whitefield",
+            area_text: "1310 sq ft covered"
+        });
+        const viaFallback = createLiveListingCard({
+            title: "2 BHK in Whitefield",
+            covered_area: 1310,
+            covered_area_unit: "Sq-ft"
+        });
+
+        assert.ok(viaText.textContent.includes("1310 sq ft covered"));
+        assert.ok(viaFallback.textContent.includes("1310 sq ft covered"));
+    });
+
+    test("does not render covered or plot area when unit is missing", () => {
+        const missingCoveredUnit = createLiveListingCard({
+            title: "2 BHK in Whitefield",
+            covered_area: 1310,
+            covered_area_unit: null
+        });
+        const missingPlotUnit = createLiveListingCard({
+            title: "Plot in Whitefield",
+            plot_area: 2400,
+            plot_area_unit: "   "
+        });
+
+        assert.ok(!missingCoveredUnit.textContent.includes("Area:"));
+        assert.ok(!missingCoveredUnit.textContent.includes("1310"));
+        assert.ok(!missingPlotUnit.textContent.includes("Area:"));
+        assert.ok(!missingPlotUnit.textContent.includes("2400"));
+    });
 });
 
 

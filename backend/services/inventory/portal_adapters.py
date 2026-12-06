@@ -48,7 +48,7 @@ import re
 import time
 from abc import abstractmethod
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import httpx
 
@@ -155,6 +155,43 @@ def possession_from_magicbricks(text: Optional[str]) -> Optional[Tuple[int, int]
     return (2000 + int(match.group(2)), month) if month else None
 
 
+def _normalized_area_unit(raw: Any) -> Tuple[Optional[str], str]:
+    """Return ``(raw_unit_text, compact_lowercase_token)``."""
+    text = _text(raw)
+    if not text:
+        return None, ""
+    token = text.lower().replace("-", "").replace(" ", "").replace(".", "")
+    return text, token
+
+
+def _magicbricks_area(record: Mapping[str, Any]) -> Tuple[Optional[str], Optional[float]]:
+    """Read documented Magicbricks area fields without guessing missing measures.
+
+    ``carpet_sqft`` is populated only from ``carpet_area`` in square feet.
+    ``covered_area`` and ``plot_area`` populate ``area_text`` with their stated
+    measure when ``carpet_area`` is absent, leaving ``carpet_sqft`` as ``None``.
+    """
+    carpet = _number(record.get("carpet_area"))
+    carpet_unit_text, carpet_unit = _normalized_area_unit(record.get("carpet_area_unit"))
+    if carpet is not None:
+        if carpet_unit == "sqft":
+            return f"{record.get('carpet_area')} sq ft carpet", carpet
+        if carpet_unit_text:
+            return f"{record.get('carpet_area')} {carpet_unit_text} carpet", None
+
+    for field_name, unit_field, label in (
+        ("covered_area", "covered_area_unit", "covered"),
+        ("plot_area", "plot_area_unit", "plot"),
+    ):
+        value = _number(record.get(field_name))
+        unit_text, unit_token = _normalized_area_unit(record.get(unit_field))
+        if value is not None and unit_text:
+            display_unit = "sq ft" if unit_token == "sqft" else unit_text
+            return f"{record.get(field_name)} {display_unit} {label}", None
+
+    return None, None
+
+
 def normalize_magicbricks_record(
     record: Mapping[str, Any], *, fetched_at=None, cached: Optional[bool] = None
 ) -> NormalizedProperty:
@@ -165,8 +202,11 @@ def normalize_magicbricks_record(
         raise NormalizationError("record has no id")
     project = record.get("project") if isinstance(record.get("project"), Mapping) else {}
     advertiser = record.get("advertiser") if isinstance(record.get("advertiser"), Mapping) else {}
-    unit = (_text(record.get("carpet_area_unit")) or "").lower().replace("-", "").replace(" ", "")
-    carpet = _number(record.get("carpet_area")) if unit == "sqft" else None
+    area_text, carpet = _magicbricks_area(record)
+    covered_area = _number(record.get("covered_area"))
+    covered_unit_text, _ = _normalized_area_unit(record.get("covered_area_unit"))
+    plot_area = _number(record.get("plot_area"))
+    plot_unit_text, _ = _normalized_area_unit(record.get("plot_area_unit"))
     possession_text = _text(record.get("possession"))
     return NormalizedProperty(
         ref=SourceRef(MAGICBRICKS_SOURCE, RecordKind.PROPERTY, external_id),
@@ -183,8 +223,12 @@ def normalize_magicbricks_record(
         bedrooms=_int(record.get("bedrooms")),
         bathrooms=_int(record.get("bathrooms")),
         balconies=_int(record.get("balconies")),
-        area_text=f"{record.get('carpet_area')} sq ft carpet" if carpet is not None else None,
+        area_text=area_text,
         carpet_sqft=carpet,
+        covered_area=covered_area,
+        covered_area_unit=covered_unit_text if covered_area is not None else None,
+        plot_area=plot_area,
+        plot_area_unit=plot_unit_text if plot_area is not None else None,
         floor=_id_text(record.get("floor")),
         total_floors=_int(record.get("total_floors")),
         furnishing=_text(record.get("furnishing")),
@@ -195,6 +239,7 @@ def normalize_magicbricks_record(
         city_id=_id_text(record.get("city_id")),
         latitude=_number(record.get("latitude")),
         longitude=_number(record.get("longitude")),
+        verified=record.get("verified") if isinstance(record.get("verified"), bool) else None,
         advertiser_type=_text(advertiser.get("type")),
         advertiser_name=_text(advertiser.get("name")),
         possession_text=possession_text,
@@ -295,10 +340,12 @@ class _PortalProvider(PropertyProvider):
         base_url: str,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         client: Optional[httpx.AsyncClient] = None,
+        diagnostic_hook: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         self._api_key = (api_key or "").strip()
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
+        self._diagnostic_hook = diagnostic_hook
         if client is not None:
             self._client = client
             self._owns_client = False
@@ -398,6 +445,7 @@ class _PortalProvider(PropertyProvider):
             raise InventoryAPIError(response.status_code, "service reported failure")
         records, paging = self._records(body)
 
+        fetched_at = parse_iso_datetime(body.get("fetched_at"))
         cached = body.get("cached") if isinstance(body.get("cached"), bool) else None
         listings: List[NormalizedProperty] = []
         excluded: Dict[str, int] = {}
@@ -406,21 +454,52 @@ class _PortalProvider(PropertyProvider):
             excluded[reason] = excluded.get(reason, 0) + 1
 
         requested_locality = split_location(criteria.location)[1]
-        for record in records:
+        diag_records: Optional[List[Dict[str, Any]]] = (
+            [] if self._diagnostic_hook is not None else None
+        )
+        for index, record in enumerate(records):
             try:
-                listing = self._normalize(record, None, cached)
+                listing = self._normalize(record, fetched_at, cached)
             except NormalizationError:
                 bump(EXCLUDED_UNPARSEABLE)
+                if diag_records is not None:
+                    diag_records.append({
+                        "index": index, "record": record,
+                        "status": "excluded", "reason": EXCLUDED_UNPARSEABLE,
+                    })
                 continue
             if not self._record_purpose_ok(listing):
                 bump(EXCLUDED_WRONG_PURPOSE)
+                if diag_records is not None:
+                    diag_records.append({
+                        "index": index, "record": record,
+                        "status": "excluded", "reason": EXCLUDED_WRONG_PURPOSE,
+                    })
                 continue
             if requested_locality and not locality_matches(
                 requested_locality, listing.locality
             ):
                 bump(EXCLUDED_LOCALITY_NOT_MATCHED)
+                if diag_records is not None:
+                    diag_records.append({
+                        "index": index, "record": record,
+                        "status": "excluded", "reason": EXCLUDED_LOCALITY_NOT_MATCHED,
+                    })
                 continue
             listings.append(listing)
+            if diag_records is not None:
+                diag_records.append({
+                    "index": index, "record": record,
+                    "status": "retained", "reason": None,
+                })
+
+        if self._diagnostic_hook is not None:
+            self._diagnostic_hook({
+                "provider": self.portal,
+                "endpoint": f"{self._base_url}/search",
+                "body": body,
+                "records": diag_records or [],
+            })
 
         credits_used = body.get("credits_used")
         if isinstance(credits_used, bool) or not isinstance(credits_used, int) or credits_used < 0:
@@ -438,6 +517,7 @@ class _PortalProvider(PropertyProvider):
             upstream_total=_num("total"),
             upstream_page=_num("page"),
             upstream_next_page=_num("next_page"),
+            fetched_at=fetched_at,
             cached=cached,
             credits_used=credits_used,
             sent_params=dict(params),

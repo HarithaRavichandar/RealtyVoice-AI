@@ -10,6 +10,7 @@ All ORM model classes are imported via ``backend.models`` so that their tables
 are registered with ``Base.metadata`` before ``create_all`` is called.
 """
 
+import httpx
 import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
@@ -19,6 +20,29 @@ from sqlalchemy.pool import StaticPool
 from backend.database import Base
 # Import all model classes to ensure they are registered with Base.metadata
 import backend.models  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def _block_external_http(monkeypatch):
+    """Block all real httpx network transports across backend tests.
+
+    In-memory transports (``httpx.MockTransport``, FastAPI ``TestClient``,
+    ``httpx.ASGITransport``) do not use ``HTTPTransport`` /
+    ``AsyncHTTPTransport`` and continue to work normally.
+    """
+
+    def _blocked_sync(self, request):
+        raise AssertionError(
+            f"External HTTP request blocked in tests: {request.method} {request.url.host}"
+        )
+
+    async def _blocked_async(self, request):
+        raise AssertionError(
+            f"External HTTP request blocked in tests: {request.method} {request.url.host}"
+        )
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _blocked_sync)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _blocked_async)
 
 
 @pytest.fixture(scope="function")

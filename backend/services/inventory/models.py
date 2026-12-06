@@ -95,6 +95,10 @@ class NormalizedProperty:
     balconies: Optional[int] = None
     area_text: Optional[str] = None
     carpet_sqft: Optional[float] = None
+    covered_area: Optional[float] = None
+    covered_area_unit: Optional[str] = None
+    plot_area: Optional[float] = None
+    plot_area_unit: Optional[str] = None
     super_builtup_sqft: Optional[float] = None
     builtup_sqft: Optional[float] = None
     floor: Optional[str] = None

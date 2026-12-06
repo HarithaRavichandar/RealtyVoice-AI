@@ -1,4 +1,4 @@
-﻿"""Pydantic schemas for the RealtyVoice AI orchestrator."""
+"""Pydantic schemas for the RealtyVoice AI orchestrator."""
 
 from __future__ import annotations
 
@@ -109,6 +109,10 @@ class LiveListingCard(BaseModel):
     property_type_text: Optional[str] = None
     bedrooms: Optional[int] = None
     area_text: Optional[str] = None
+    covered_area: Optional[float] = None
+    covered_area_unit: Optional[str] = None
+    plot_area: Optional[float] = None
+    plot_area_unit: Optional[str] = None
     furnishing: Optional[str] = None
     possession_text: Optional[str] = None
     fetched_at: Optional[str] = None

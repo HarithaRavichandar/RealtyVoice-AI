@@ -17,8 +17,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
 import sys
-from typing import Any, Dict, List, Optional
+import tempfile
+from typing import Any, Callable, Dict, List, Mapping, Optional
+from urllib.parse import urlparse, urlunparse
 
 PROVIDERS = ("magicbricks", "nobroker", "squareyards")
 FIELDS = (
@@ -26,9 +32,214 @@ FIELDS = (
     "area_text", "carpet_sqft", "locality", "city", "furnishing",
     "possession_text", "floor", "latitude", "longitude",
 )
+INSPECTED_RECORD_FIELDS = (
+    "bathrooms",
+    "carpet_area",
+    "carpet_area_unit",
+    "covered_area",
+    "covered_area_unit",
+    "plot_area",
+    "plot_area_unit",
+    "floor",
+    "total_floors",
+    "locality",
+    "city",
+    "id",
+    "url",
+)
+KNOWN_RECORD_FIELDS = frozenset(INSPECTED_RECORD_FIELDS) | frozenset({
+    "title", "purpose", "type", "type_code", "type_group", "price", "price_text",
+    "currency", "price_per_sqft", "bedrooms", "balconies", "furnishing",
+    "transaction", "possession", "age", "facing", "tenants_preferred",
+    "locality_id", "city_id", "address", "latitude", "longitude", "project",
+    "rera", "description", "summary", "advertiser",
+})
+LOCATION_DIAGNOSTIC_FIELDS = (
+    "locality", "locality_id", "city", "city_id", "address", "latitude", "longitude",
+)
+ALLOWED_FILTER_KEYS = (
+    "type", "locality", "bedrooms", "budget_min", "budget_max",
+    "furnishing", "status", "verified", "rera", "sort",
+)
 
 
-def build_provider(name: str, nobroker_kind: Optional[str] = None):
+def _safe_http_url(value: Any) -> Optional[str]:
+    """Return a sanitized HTTP/HTTPS URL without credentials, query, or fragment."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or any(ch.isspace() or ord(ch) < 32 for ch in text):
+        return None
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None
+    hostname = parsed.hostname
+    if not hostname:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    host_part = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = f"{host_part}:{port}" if port is not None else host_part
+    return urlunparse((scheme, netloc, parsed.path or "", "", "", ""))
+
+
+def _field_state(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return "empty" if not value.strip() else "populated"
+    if isinstance(value, (list, dict, tuple, set)):
+        return "empty" if len(value) == 0 else "populated"
+    return "populated"
+
+
+def _field_summary(record: Mapping[str, Any], key: str) -> Dict[str, Any]:
+    present = key in record
+    value = record.get(key)
+    return {
+        "present": present,
+        "type": type(value).__name__,
+        "state": _field_state(value),
+    }
+
+
+def _safe_applied_filters(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, Mapping):
+        return None
+    out: Dict[str, Any] = {}
+    for key in ALLOWED_FILTER_KEYS:
+        if key not in raw:
+            continue
+        val = raw[key]
+        if val is None or isinstance(val, (bool, int, float, str)):
+            out[key] = val
+        elif isinstance(val, list) and all(
+            v is None or isinstance(v, (bool, int, float, str)) for v in val
+        ):
+            out[key] = list(val)
+    return out
+
+
+def _int_or_none(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def build_diagnostic_entry(event: Mapping[str, Any]) -> Dict[str, Any]:
+    """Build a sanitized, allowlisted diagnostic summary from one provider call."""
+    from backend.services.inventory.normalize import _id_text, _text
+    from backend.services.inventory.portal_adapters import EXCLUDED_LOCALITY_NOT_MATCHED
+
+    body = event.get("body") if isinstance(event.get("body"), Mapping) else {}
+    captured_at = datetime.now(timezone.utc).isoformat()
+    records_out: List[Dict[str, Any]] = []
+    exclusions_out: List[Dict[str, Any]] = []
+
+    for item in event.get("records") or []:
+        index = item.get("index")
+        status = item.get("status")
+        reason = item.get("reason")
+        rec = item.get("record")
+        if not isinstance(rec, Mapping):
+            records_out.append({
+                "index": index,
+                "status": status,
+                "exclusion_reason": reason,
+                "id": None,
+                "url": None,
+                "locality": None,
+                "fields": {},
+                "unknown_fields": {},
+            })
+            continue
+
+        rec_id = _id_text(rec.get("id"))
+        rec_url = _safe_http_url(rec.get("url"))
+        rec_locality = _text(rec.get("locality"))
+        fields = {key: _field_summary(rec, key) for key in INSPECTED_RECORD_FIELDS}
+        unknown_fields = {
+            str(k): type(v).__name__
+            for k, v in rec.items()
+            if k not in KNOWN_RECORD_FIELDS
+        }
+        records_out.append({
+            "index": index,
+            "status": status,
+            "exclusion_reason": reason,
+            "id": rec_id,
+            "url": rec_url,
+            "locality": rec_locality,
+            "fields": fields,
+            "unknown_fields": unknown_fields,
+        })
+
+        if reason == EXCLUDED_LOCALITY_NOT_MATCHED:
+            exclusions_out.append({
+                "index": index,
+                "id": rec_id,
+                "locality": rec_locality,
+                "city": _text(rec.get("city")),
+                "url": rec_url,
+                "location_fields": {
+                    key: _field_summary(rec, key)
+                    for key in LOCATION_DIAGNOSTIC_FIELDS
+                },
+            })
+
+    return {
+        "provider": event.get("provider"),
+        "endpoint": event.get("endpoint"),
+        "captured_at": captured_at,
+        "top_level_keys": sorted(str(k) for k in body.keys()),
+        "applied_filters": _safe_applied_filters(body.get("applied_filters")),
+        "total": _int_or_none(body.get("total")),
+        "page": _int_or_none(body.get("page")),
+        "next_page": _int_or_none(body.get("next_page")),
+        "cached": body.get("cached") if isinstance(body.get("cached"), bool) else None,
+        "credits_used": _int_or_none(body.get("credits_used")),
+        "records": records_out,
+        "locality_exclusions": exclusions_out,
+    }
+
+
+def write_diagnostics_atomic(dest: Path, payload: Mapping[str, Any]) -> None:
+    """Write diagnostics JSON atomically without overwriting an existing file."""
+    if dest.exists():
+        raise FileExistsError(f"diagnostic destination already exists: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(dest.parent),
+            prefix=f".{dest.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.link(tmp_path, dest)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def build_provider(
+    name: str,
+    nobroker_kind: Optional[str] = None,
+    diagnostic_hook: Optional[Callable[[Dict[str, Any]], None]] = None,
+):
     from backend import config
     from backend.services.inventory.portal_adapters import (
         MagicbricksProvider,
@@ -39,7 +250,10 @@ def build_provider(name: str, nobroker_kind: Optional[str] = None):
     timeout = config.APISH_TIMEOUT_SECONDS
     if name == "magicbricks":
         return MagicbricksProvider(
-            config.APISH_API_KEY, base_url=config.MAGICBRICKS_BASE_URL, timeout=timeout
+            config.APISH_API_KEY,
+            base_url=config.MAGICBRICKS_BASE_URL,
+            timeout=timeout,
+            diagnostic_hook=diagnostic_hook,
         )
     if name == "nobroker":
         return NoBrokerProvider(
@@ -47,9 +261,13 @@ def build_provider(name: str, nobroker_kind: Optional[str] = None):
             base_url=config.NOBROKER_BASE_URL,
             sale_kind=nobroker_kind or config.NOBROKER_SALE_KIND,
             timeout=timeout,
+            diagnostic_hook=diagnostic_hook,
         )
     return SquareYardsProvider(
-        config.SCRAPPA_API_KEY, base_url=config.SQUAREYARDS_BASE_URL, timeout=timeout
+        config.SCRAPPA_API_KEY,
+        base_url=config.SQUAREYARDS_BASE_URL,
+        timeout=timeout,
+        diagnostic_hook=diagnostic_hook,
     )
 
 
@@ -67,8 +285,14 @@ def field_gaps(listings: List[Any]) -> Dict[str, int]:
     return gaps
 
 
-async def run_one(name: str, criteria, nobroker_kind: Optional[str], go: bool) -> None:
-    provider = build_provider(name, nobroker_kind)
+async def run_one(
+    name: str,
+    criteria,
+    nobroker_kind: Optional[str],
+    go: bool,
+    diagnostic_hook: Optional[Callable[[Dict[str, Any]], None]] = None,
+) -> None:
+    provider = build_provider(name, nobroker_kind, diagnostic_hook=diagnostic_hook)
     print(f"\n=== {name} ===")
     try:
         params = provider.build_params(criteria)
@@ -111,7 +335,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--nobroker-kind", default=None,
                     help="value of NoBroker's `kind` that means buy (from the playground)")
     ap.add_argument("--yes", action="store_true", help="actually spend one call per portal")
+    ap.add_argument(
+        "--dump-diagnostics",
+        default=None,
+        metavar="PATH",
+        help="opt-in sanitized diagnostic JSON output path (requires --yes; never overwrites)",
+    )
     args = ap.parse_args(argv)
+
+    diag_dest: Optional[Path] = Path(args.dump_diagnostics) if args.dump_diagnostics else None
+    if diag_dest is not None and not args.yes:
+        print(
+            "error: --dump-diagnostics requires --yes (no call made)",
+            file=sys.stderr,
+        )
+        return 2
+    if diag_dest is not None and diag_dest.exists():
+        print(
+            f"error: diagnostic file already exists and will not be overwritten: {diag_dest}",
+            file=sys.stderr,
+        )
+        return 2
 
     from backend.services.inventory import SearchCriteria
 
@@ -120,11 +364,31 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"search: {args.location!r}, {args.configuration!r}  "
           f"{'LIVE CALLS' if args.yes else 'DRY RUN'}")
 
+    captured: List[Dict[str, Any]] = []
+    hook = (
+        (lambda event: captured.append(build_diagnostic_entry(event)))
+        if diag_dest is not None
+        else None
+    )
+
     async def go() -> None:
         for name in names:
-            await run_one(name, criteria, args.nobroker_kind, args.yes)
+            await run_one(name, criteria, args.nobroker_kind, args.yes, diagnostic_hook=hook)
 
     asyncio.run(go())
+    if diag_dest is not None and captured:
+        try:
+            write_diagnostics_atomic(
+                diag_dest,
+                {
+                    "captured_at": datetime.now(timezone.utc).isoformat(),
+                    "providers": captured,
+                },
+            )
+        except Exception as exc:
+            print(f"error: failed to write diagnostics: {exc}", file=sys.stderr)
+            return 2
+        print(f"diagnostics written to: {diag_dest}")
     return 0
 
 

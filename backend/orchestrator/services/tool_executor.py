@@ -14,7 +14,7 @@ Implements execution for:
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
@@ -892,6 +892,10 @@ def _live_item(listing: Dict[str, Any]) -> Dict[str, Any]:
         "bathrooms": listing.get("bathrooms"),
         "area_text": listing.get("area_text"),
         "carpet_sqft": listing.get("carpet_sqft"),
+        "covered_area": listing.get("covered_area"),
+        "covered_area_unit": listing.get("covered_area_unit"),
+        "plot_area": listing.get("plot_area"),
+        "plot_area_unit": listing.get("plot_area_unit"),
         "super_builtup_sqft": listing.get("super_builtup_sqft"),
         "floor": None if is_new else listing.get("floor"),
         "total_floors": None if is_new else listing.get("total_floors"),
@@ -935,18 +939,39 @@ def _live_credit_summary(outcome_dict: Dict[str, Any]) -> Dict[str, Any]:
     return summary
 
 
+def _source_label_for(data: Dict[str, Any]) -> str:
+    from backend.services.inventory.normalize import APISH_SOURCE_LABEL
+    from backend.services.inventory.portal_adapters import (
+        MAGICBRICKS_LABEL,
+        MAGICBRICKS_SOURCE,
+        NOBROKER_LABEL,
+        NOBROKER_SOURCE,
+        SQUAREYARDS_LABEL,
+        SQUAREYARDS_SOURCE,
+    )
+
+    labels = {
+        MAGICBRICKS_SOURCE: MAGICBRICKS_LABEL,
+        NOBROKER_SOURCE: NOBROKER_LABEL,
+        SQUAREYARDS_SOURCE: SQUAREYARDS_LABEL,
+    }
+    listings = (data.get("result") or {}).get("listings") or []
+    for listing in listings:
+        if isinstance(listing, Mapping) and listing.get("source_label"):
+            return str(listing["source_label"])
+    return labels.get(str(data.get("source") or ""), APISH_SOURCE_LABEL)
+
+
 def format_live_outcome(
     outcome: Any, applied_defaults: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """Turn an InventoryOutcome into the tool result the model sees."""
-    from backend.services.inventory.normalize import APISH_SOURCE_LABEL
-
     data = outcome.to_dict()
     response: Dict[str, Any] = {
         "tool": "search_live_properties",
         "inventory": "live",
         "source": data.get("source"),
-        "source_label": APISH_SOURCE_LABEL,
+        "source_label": _source_label_for(data),
         "status": data.get("status"),
         # Nothing here ever substitutes demo data for a live failure.
         "fallback_used": False,
@@ -1168,6 +1193,9 @@ def format_multi_outcome(
             if (item.get("source"), item.get("listing_id")) in kept
         ]
         entry["listings"] = len(provider_items)
+        for paging_key in ("upstream_total", "page", "more_pages_available"):
+            if paging_key in formatted:
+                entry[paging_key] = formatted[paging_key]
         if po.outcome and po.outcome.status == "ok" and formatted.get("fetched_at"):
             fetched.append(str(formatted["fetched_at"]))
         credits_this_search += (formatted.get("credits") or {}).get("used_this_search", 0) or 0
@@ -1192,6 +1220,10 @@ def format_multi_outcome(
         ],
     }
     answered = [s for s in statuses if s in ("ok", "no_results")]
+    if answered:
+        response["more_pages_available"] = any(
+            bool(p.get("more_pages_available")) for p in providers
+        )
     if items:
         response.update({"total": len(items), "shown": len(items), "items": items})
         if fetched:
