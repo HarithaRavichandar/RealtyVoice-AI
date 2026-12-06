@@ -1,6 +1,7 @@
-﻿
+
 """Conversation, message, and agent API routes for RealtyVoice AI."""
 
+import asyncio
 import logging
 from datetime import datetime
 from typing import List, Any
@@ -151,8 +152,9 @@ def _collect_live_listings(
             }
             if result.get("multi_provider") and candidate.get("source"):
                 data["source"] = str(candidate["source"])
-            if result.get("fetched_at"):
-                data["fetched_at"] = str(result["fetched_at"])
+            fetched_at = candidate.get("fetched_at") or result.get("fetched_at")
+            if fetched_at:
+                data["fetched_at"] = str(fetched_at)
             if candidate.get("listing_id") is not None:
                 data["listing_id"] = str(candidate["listing_id"])
             try:
@@ -459,6 +461,11 @@ async def agent_turn(
         forget_live_credit_entries(db)
 
         return response
+
+    except asyncio.CancelledError:
+        db.rollback()
+        restore_live_credits(db)
+        raise
 
     except ValueError as exc:
         db.rollback()

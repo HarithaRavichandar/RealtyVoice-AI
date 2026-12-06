@@ -13,6 +13,7 @@ Implements execution for:
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from typing import Any, Dict, Mapping, Optional
 
@@ -1173,11 +1174,22 @@ def format_multi_outcome(
     provider did, and ``partial`` is true when some failed or were skipped.
     """
     providers = []
-    items: list[Dict[str, Any]] = []
     credits_this_search = 0
     fetched = []
     statuses = []
-    kept = {(l.source_label, l.ref.external_id) for l in multi.listings}
+    used_in_conv = getattr(multi, "credits_used_total", None)
+    limit_per_conv = getattr(multi, "credits_limit", None)
+
+    by_provider: Dict[str, list[Any]] = {key: [] for key in multi.outcomes}
+    listing_provider: Dict[tuple[Any, Any], str] = {}
+    for key, po in multi.outcomes.items():
+        if po.outcome and po.outcome.result:
+            for listing in po.outcome.result.listings:
+                listing_provider[(listing.source_label, listing.ref.external_id)] = key
+    for listing in multi.listings:
+        pkey = listing_provider.get((listing.source_label, listing.ref.external_id), "__other__")
+        by_provider.setdefault(pkey, []).append(listing)
+
     for key, po in multi.outcomes.items():
         formatted = format_live_outcome(po.outcome, applied_defaults) if po.outcome else {}
         status = po.status
@@ -1188,19 +1200,59 @@ def format_multi_outcome(
             entry["message"] = formatted.get("message")
             if formatted.get("failure_kind"):
                 entry["failure_kind"] = formatted["failure_kind"]
-        provider_items = [
-            item for item in formatted.get("items", [])
-            if (item.get("source"), item.get("listing_id")) in kept
-        ]
-        entry["listings"] = len(provider_items)
+        entry["listings"] = len(by_provider.get(key, []))
         for paging_key in ("upstream_total", "page", "more_pages_available"):
             if paging_key in formatted:
                 entry[paging_key] = formatted[paging_key]
         if po.outcome and po.outcome.status == "ok" and formatted.get("fetched_at"):
             fetched.append(str(formatted["fetched_at"]))
-        credits_this_search += (formatted.get("credits") or {}).get("used_this_search", 0) or 0
-        items.extend(provider_items)
+        provider_credits = formatted.get("credits") or {}
+        credits_this_search += provider_credits.get("used_this_search", 0) or 0
+        if used_in_conv is None and isinstance(provider_credits.get("used_in_conversation"), int):
+            used_in_conv = provider_credits["used_in_conversation"]
+        elif isinstance(used_in_conv, int) and isinstance(provider_credits.get("used_in_conversation"), int):
+            if getattr(multi, "credits_used_total", None) is None:
+                used_in_conv = max(used_in_conv, provider_credits["used_in_conversation"])
+        if limit_per_conv is None and isinstance(provider_credits.get("limit_per_conversation"), int):
+            limit_per_conv = provider_credits["limit_per_conversation"]
         providers.append(entry)
+
+    selected: list[Any] = []
+    buckets = [list(by_provider[key]) for key in multi.outcomes if by_provider.get(key)]
+    if by_provider.get("__other__"):
+        buckets.append(list(by_provider["__other__"]))
+    idx = 0
+    while len(selected) < MAX_LIVE_ITEMS:
+        progressed = False
+        for bucket in buckets:
+            if idx < len(bucket):
+                selected.append(bucket[idx])
+                progressed = True
+                if len(selected) >= MAX_LIVE_ITEMS:
+                    break
+        if not progressed:
+            break
+        idx += 1
+
+    from backend.services.inventory.service import _jsonable
+
+    items: list[Dict[str, Any]] = []
+    for listing in selected:
+        item = _live_item(_jsonable(dataclasses.asdict(listing)))
+        fetched_at = getattr(listing, "fetched_at", None)
+        if fetched_at is not None:
+            item["fetched_at"] = (
+                fetched_at.isoformat() if hasattr(fetched_at, "isoformat") else str(fetched_at)
+            )
+        items.append(item)
+
+    credits_summary: Dict[str, Any] = {
+        "used_this_search": credits_this_search,
+        "used_in_conversation": used_in_conv,
+        "limit_per_conversation": limit_per_conv,
+    }
+    if isinstance(limit_per_conv, int) and isinstance(used_in_conv, int):
+        credits_summary["remaining"] = max(limit_per_conv - used_in_conv, 0)
 
     response: Dict[str, Any] = {
         "tool": "search_live_properties",
@@ -1209,7 +1261,7 @@ def format_multi_outcome(
         "fallback_used": False,
         "providers": providers,
         "applied_defaults": applied_defaults or {},
-        "credits": {"used_this_search": credits_this_search},
+        "credits": credits_summary,
         "also_listed_on": [
             {
                 "listing_id": g.primary.ref.external_id,
@@ -1225,7 +1277,7 @@ def format_multi_outcome(
             bool(p.get("more_pages_available")) for p in providers
         )
     if items:
-        response.update({"total": len(items), "shown": len(items), "items": items})
+        response.update({"total": len(multi.listings), "shown": len(items), "items": items})
         if fetched:
             response["fetched_at"] = min(fetched)
     elif not answered:
@@ -1240,6 +1292,42 @@ def format_multi_outcome(
         response.update({"total": 0, "shown": 0, "items": []})
     response["partial"] = bool(answered) and len(answered) < len(statuses)
     return response
+
+
+def _page_one_exhausted_providers(session: Session, conversation_id: int) -> Dict[str, str]:
+    """Return {provider_key: 'no_more_pages'} for providers exhausted on page 1."""
+    from backend.models.message import Message as MessageModel
+
+    rows = (
+        session.query(MessageModel.tool_arguments, MessageModel.tool_result)
+        .filter(
+            MessageModel.conversation_id == conversation_id,
+            MessageModel.tool_name == "search_live_properties",
+        )
+        .order_by(MessageModel.message_id.desc())
+        .all()
+    )
+    for args, result in rows:
+        page = int((args or {}).get("page", 1) or 1)
+        if page != 1 or not isinstance(result, dict):
+            continue
+        providers = result.get("providers")
+        if not isinstance(providers, list):
+            continue
+        skipped: Dict[str, str] = {}
+        for entry in providers:
+            if not isinstance(entry, dict):
+                continue
+            key = entry.get("provider")
+            status = entry.get("status")
+            if (
+                isinstance(key, str)
+                and status in ("ok", "no_results")
+                and entry.get("more_pages_available") is False
+            ):
+                skipped[key] = "no_more_pages"
+        return skipped
+    return {}
 
 
 async def _execute_multi_provider_search(
@@ -1276,11 +1364,18 @@ async def _execute_multi_provider_search(
         daily_credit_limit=config.PROVIDER_DAILY_CREDIT_LIMIT,
         timeout_seconds=float(config.APISH_TIMEOUT_SECONDS) + 5.0,
     )
+    page = int(criteria.get("page", 1) or 1)
+    skipped_providers = (
+        _page_one_exhausted_providers(session, conversation_id)
+        if page > 1
+        else None
+    )
     try:
         multi = await search.search(
             str(conversation_id),
             SearchCriteria(**criteria),
             request_id=request_id or uuid.uuid4().hex,
+            skipped_providers=skipped_providers,
         )
     finally:
         for provider in providers.values():

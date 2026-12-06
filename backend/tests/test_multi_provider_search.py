@@ -443,3 +443,547 @@ def test_multi_provider_preserves_magicbricks_attribution_timestamps_and_paging(
     assert mb_cards[0]["listing_id"] == "MB-42"
     assert mb_cards[0]["url"] == "https://www.magicbricks.com/propertyDetails/mb-42"
     assert mb_cards[0]["fetched_at"] == ts.isoformat()
+
+
+def _delayed_provider(source, label, listings=(), *, delay=0.02, outcome=None):
+    class _Delayed(MockPropertyProvider):
+        async def search(self, criteria):
+            self.calls.append(criteria)
+            await asyncio.sleep(delay)
+            if isinstance(self._outcome, Exception):
+                raise self._outcome
+            return self._outcome
+
+    return _Delayed(
+        outcome or ProviderResult(
+            source=source, inventory=Inventory.LIVE,
+            listings=tuple(listings), credits_used=1,
+        ),
+        source_name=source,
+    )
+
+
+def test_concurrent_credit_cap_in_memory_and_sql_ledger_with_failure():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from backend.database import Base
+    from backend.services.inventory.sql_ledger import SqlCreditLedger
+
+    # 1) InMemoryCreditLedger: 3 concurrent providers, limit=2 -> only 2 run.
+    mem_ledger = InMemoryCreditLedger()
+    p1 = _delayed_provider("s1", "P1", [listing("s1", "P1", "1")])
+    p2 = _delayed_provider("s2", "P2", [listing("s2", "P2", "2")])
+    p3 = _delayed_provider("s3", "P3", [listing("s3", "P3", "3")])
+    out = run(
+        MultiProviderSearch(
+            {"99acres": p1, "magicbricks": p2, "nobroker": p3},
+            ledger=mem_ledger,
+            policy=CreditPolicy(limit_per_conversation=2),
+            usage=ProviderUsageTracker(),
+        ).search("conv-mem", CRIT, request_id="req-mem")
+    )
+    assert mem_ledger.used("conv-mem") == 2
+    assert out.credits_used_total == 2
+    assert out.credits_limit == 2
+    statuses = [po.status for po in out.outcomes.values()]
+    assert statuses.count("ok") == 2
+    assert statuses.count("credit_limit_reached") == 1
+    assert sum(len(p.calls) for p in (p1, p2, p3)) == 2
+
+    formatted = tool_executor.format_multi_outcome(out)
+    assert formatted["credits"] == {
+        "used_this_search": 2,
+        "used_in_conversation": 2,
+        "limit_per_conversation": 2,
+        "remaining": 0,
+    }
+
+    # 2) InMemoryCreditLedger with one failing provider: failed settles 0.
+    mem_ledger2 = InMemoryCreditLedger()
+    f1 = _delayed_provider("s1", "P1", [listing("s1", "P1", "1")])
+    f2 = _delayed_provider("s2", "P2", outcome=InventoryNetworkError("down"))
+    f3 = _delayed_provider("s3", "P3", [listing("s3", "P3", "3")])
+    out2 = run(
+        MultiProviderSearch(
+            {"99acres": f1, "magicbricks": f2, "nobroker": f3},
+            ledger=mem_ledger2,
+            policy=CreditPolicy(limit_per_conversation=2),
+            usage=ProviderUsageTracker(),
+        ).search("conv-fail", CRIT, request_id="req-fail")
+    )
+    assert mem_ledger2.used("conv-fail") == 2
+    assert out2.credits_used_total == 2
+    # f1 and f2 reserved the 2 available credits; f2 failed (1 unconfirmed),
+    # and f3 was stopped by the credit cap -> only f1's listing is returned.
+    assert len(out2.listings) == 1
+
+    # 3) SqlCreditLedger on SQLite session: 3 concurrent providers, limit=2.
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine)
+    with SessionLocal() as db:
+        sql_ledger = SqlCreditLedger(db)
+        sp1 = _delayed_provider("s1", "P1", [listing("s1", "P1", "1")])
+        sp2 = _delayed_provider("s2", "P2", [listing("s2", "P2", "2")])
+        sp3 = _delayed_provider("s3", "P3", [listing("s3", "P3", "3")])
+        out3 = run(
+            MultiProviderSearch(
+                {"99acres": sp1, "magicbricks": sp2, "nobroker": sp3},
+                ledger=sql_ledger,
+                policy=CreditPolicy(limit_per_conversation=2),
+                usage=ProviderUsageTracker(),
+            ).search("101", CRIT, request_id="req-sql")
+        )
+        assert sql_ledger.used("101") == 2
+        assert out3.credits_used_total == 2
+        assert out3.credits_limit == 2
+        sql_statuses = [po.status for po in out3.outcomes.values()]
+        assert sql_statuses.count("ok") == 2
+        assert sql_statuses.count("credit_limit_reached") == 1
+
+    # 4) Timeout in one provider settles conservative unconfirmed=1 hold, not 0.
+    mem_ledger_to = InMemoryCreditLedger()
+    tp1 = _delayed_provider("s1", "P1", [listing("s1", "P1", "1")], delay=0.001)
+    tp2 = _delayed_provider("s2", "P2", [listing("s2", "P2", "2")], delay=0.1)
+    tp3 = _delayed_provider("s3", "P3", [listing("s3", "P3", "3")], delay=0.001)
+    out_to = run(
+        MultiProviderSearch(
+            {"99acres": tp1, "magicbricks": tp2, "nobroker": tp3},
+            ledger=mem_ledger_to,
+            policy=CreditPolicy(limit_per_conversation=2),
+            usage=ProviderUsageTracker(),
+            timeout_seconds=0.02,
+        ).search("conv-to", CRIT, request_id="req-to")
+    )
+    assert mem_ledger_to.used("conv-to") == 2
+    assert out_to.credits_used_total == 2
+    assert out_to.outcomes["magicbricks"].status == "failed"
+
+
+def test_format_multi_outcome_caps_combined_results_round_robin_and_preserves_dedup():
+    from backend.orchestrator.services.tool_executor import MAX_LIVE_ITEMS
+
+    # 3 providers x 3 listings = 9, with 1 cross-provider duplicate -> 8 unique.
+    p1 = provider(
+        "s1", "Portal A",
+        [listing("s1", "Portal A", f"a{i}", title=f"Unique A{i}") for i in range(1, 4)],
+    )
+    p2 = provider(
+        "s2", "Portal B",
+        [
+            listing("s2", "Portal B", "b1", title="Unique A1"),  # duplicate of a1
+            listing("s2", "Portal B", "b2", title="Unique B2"),
+            listing("s2", "Portal B", "b3", title="Unique B3"),
+        ],
+    )
+    p3 = provider(
+        "s3", "Portal C",
+        [listing("s3", "Portal C", f"c{i}", title=f"Unique C{i}") for i in range(1, 4)],
+    )
+    out = run(make({"99acres": p1, "magicbricks": p2, "nobroker": p3}).search("c1", CRIT, request_id="r1"))
+    formatted = tool_executor.format_multi_outcome(out)
+
+    assert len(out.listings) == 8
+    assert formatted["total"] == 8
+    assert formatted["shown"] == MAX_LIVE_ITEMS == 5
+    assert len(formatted["items"]) == 5
+    # Fair round-robin representation across all 3 providers.
+    sources = [it["source"] for it in formatted["items"]]
+    assert "Portal A" in sources
+    assert "Portal B" in sources
+    assert "Portal C" in sources
+    assert len(formatted["also_listed_on"]) == 1
+    assert formatted["also_listed_on"][0]["listing_id"] == "a1"
+    assert formatted["also_listed_on"][0]["others"][0]["source"] == "Portal B"
+
+
+def test_multi_provider_page_two_skips_exhausted_provider_only(monkeypatch, chat):
+    from backend.services.inventory.normalize import APISH_SOURCE, APISH_SOURCE_LABEL
+    from backend.services.inventory.portal_adapters import (
+        MAGICBRICKS_LABEL,
+        MAGICBRICKS_SOURCE,
+        NOBROKER_LABEL,
+        NOBROKER_SOURCE,
+    )
+
+    monkeypatch.setattr(tool_executor, "_LIVE_CACHE", None)
+    monkeypatch.setattr(config, "PROVIDER_99ACRES_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_NOBROKER_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_SQUAREYARDS_ENABLED", False)
+    monkeypatch.setattr(config, "PROVIDER_HOUSING_ENABLED", False)
+    monkeypatch.setattr(config, "APISH_API_KEY", "k")
+    monkeypatch.setattr(config, "LIVE_CREDITS_PER_CONVERSATION", 10)
+
+    p99 = provider(
+        APISH_SOURCE, APISH_SOURCE_LABEL,
+        outcome=ProviderResult(
+            source=APISH_SOURCE, inventory=Inventory.LIVE,
+            listings=(listing(APISH_SOURCE, APISH_SOURCE_LABEL, "99-1", title="99A"),),
+            upstream_total=20, upstream_page=1, upstream_next_page=2, credits_used=1,
+        ),
+    )
+    pmb = provider(
+        MAGICBRICKS_SOURCE, MAGICBRICKS_LABEL,
+        outcome=ProviderResult(
+            source=MAGICBRICKS_SOURCE, inventory=Inventory.LIVE,
+            listings=(listing(MAGICBRICKS_SOURCE, MAGICBRICKS_LABEL, "MB-1", title="MBA"),),
+            upstream_total=1, upstream_page=1, upstream_next_page=None, credits_used=1,
+        ),
+    )
+    nb_calls = []
+
+    class _NoBrokerFlaky(MockPropertyProvider):
+        async def search(self, criteria):
+            nb_calls.append(criteria)
+            if len(nb_calls) == 1:
+                raise InventoryNetworkError("transient")
+            return ProviderResult(
+                source=NOBROKER_SOURCE, inventory=Inventory.LIVE,
+                listings=(listing(NOBROKER_SOURCE, NOBROKER_LABEL, "NB-2", title="NBA"),),
+                upstream_total=5, upstream_page=criteria.page, upstream_next_page=None, credits_used=1,
+            )
+
+    pnb = _NoBrokerFlaky(
+        ProviderResult(source=NOBROKER_SOURCE, inventory=Inventory.LIVE),
+        source_name=NOBROKER_SOURCE,
+    )
+    monkeypatch.setattr(tool_executor, "_create_live_provider", lambda: p99)
+    monkeypatch.setattr(tool_executor, "_create_magicbricks_provider", lambda: pmb)
+    monkeypatch.setattr(tool_executor, "_create_nobroker_provider", lambda: pnb)
+
+    sid = chat.new_session()
+    chat.turn(
+        sid, "Find 2 BHK in Whitefield",
+        tool("search_live_properties", {"location": "Whitefield", "configuration": "2 BHK"}),
+        say("Page 1 results."),
+    )
+    assert len(p99.calls) == 1 and len(pmb.calls) == 1 and len(nb_calls) == 1
+
+    chat.turn(
+        sid, "Show more results",
+        tool("search_live_properties", {"location": "Whitefield", "configuration": "2 BHK", "page": 2}),
+        say("Page 2 results."),
+    )
+    payload2 = chat.tool_payloads(key="multi_provider")[-1]
+    by_key = {p["provider"]: p for p in payload2["providers"]}
+    assert by_key["nobroker"]["status"] == "ok"
+    assert by_key["99acres"]["status"] == "ok"
+    assert by_key["magicbricks"]["status"] == "no_more_pages"
+    assert len(p99.calls) == 2
+    assert len(nb_calls) == 2
+    assert len(pmb.calls) == 1  # exhausted on page 1 -> skipped on page 2
+
+
+def test_multi_provider_preserves_per_listing_fetched_at_timestamps(monkeypatch, chat):
+    from backend.services.inventory.normalize import APISH_SOURCE, APISH_SOURCE_LABEL
+    from backend.services.inventory.portal_adapters import MAGICBRICKS_LABEL, MAGICBRICKS_SOURCE
+
+    ts_a = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    ts_b = datetime(2026, 12, 3, 15, 30, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(tool_executor, "_LIVE_CACHE", None)
+    monkeypatch.setattr(config, "PROVIDER_99ACRES_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_NOBROKER_ENABLED", False)
+    monkeypatch.setattr(config, "PROVIDER_SQUAREYARDS_ENABLED", False)
+    monkeypatch.setattr(config, "PROVIDER_HOUSING_ENABLED", False)
+    monkeypatch.setattr(config, "APISH_API_KEY", "k")
+    monkeypatch.setattr(config, "LIVE_CREDITS_PER_CONVERSATION", 10)
+
+    la = NormalizedProperty(
+        ref=SourceRef(APISH_SOURCE, RecordKind.PROPERTY, "A-1"),
+        inventory=Inventory.LIVE, source_label=APISH_SOURCE_LABEL,
+        title="Alpha A1", price=Decimal(8_000_000), locality="Whitefield",
+        city="Bangalore", bedrooms=2, url="https://www.99acres.com/a-1", fetched_at=ts_a,
+    )
+    lb = NormalizedProperty(
+        ref=SourceRef(MAGICBRICKS_SOURCE, RecordKind.PROPERTY, "B-1"),
+        inventory=Inventory.LIVE, source_label=MAGICBRICKS_LABEL,
+        title="Beta B1", price=Decimal(9_000_000), locality="Whitefield",
+        city="Bangalore", bedrooms=2, url="https://www.magicbricks.com/b-1", fetched_at=ts_b,
+    )
+    monkeypatch.setattr(
+        tool_executor, "_create_live_provider",
+        lambda: provider(
+            APISH_SOURCE, APISH_SOURCE_LABEL,
+            outcome=ProviderResult(
+                source=APISH_SOURCE, inventory=Inventory.LIVE,
+                listings=(la,), fetched_at=ts_a, credits_used=1,
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        tool_executor, "_create_magicbricks_provider",
+        lambda: provider(
+            MAGICBRICKS_SOURCE, MAGICBRICKS_LABEL,
+            outcome=ProviderResult(
+                source=MAGICBRICKS_SOURCE, inventory=Inventory.LIVE,
+                listings=(lb,), fetched_at=ts_b, credits_used=1,
+            ),
+        ),
+    )
+
+    sid = chat.new_session()
+    r = chat.turn(
+        sid, "Find 2 BHK in Whitefield",
+        tool("search_live_properties", {"location": "Whitefield", "configuration": "2 BHK"}),
+        say("Found listings from both portals."),
+    )
+    cards = {c["listing_id"]: c for c in r["live_listings"]}
+    assert cards["A-1"]["fetched_at"] == ts_a.isoformat()
+    assert cards["B-1"]["fetched_at"] == ts_b.isoformat()
+
+
+def test_end_to_end_multi_provider_with_httpx_mock_transport(monkeypatch, chat):
+    import httpx
+    from backend.services.inventory import ApishPropertyProvider
+    from backend.services.inventory.portal_adapters import MagicbricksProvider, NoBrokerProvider
+
+    monkeypatch.setattr(tool_executor, "_LIVE_CACHE", None)
+    monkeypatch.setattr(config, "PROVIDER_99ACRES_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_NOBROKER_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_SQUAREYARDS_ENABLED", False)
+    monkeypatch.setattr(config, "PROVIDER_HOUSING_ENABLED", False)
+    monkeypatch.setattr(config, "APISH_API_KEY", "test-key")
+    monkeypatch.setattr(config, "LIVE_CREDITS_PER_CONVERSATION", 10)
+
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        url = str(request.url)
+        if "99acres" in url or request.url.host == "api.99.test":
+            return httpx.Response(200, json={
+                "success": True,
+                "total": 12,
+                "page": 1,
+                "next_page": 2,
+                "credits_used": 1,
+                "fetched_at": "2026-12-02T08:00:00Z",
+                "results": [
+                    {
+                        "kind": "property",
+                        "id": "99-101",
+                        "title": "Prestige Shantiniketan 2 BHK",
+                        "purpose": "sale",
+                        "locality": "Whitefield",
+                        "city": "Bangalore",
+                        "bedrooms": 2,
+                        "price": 11500000,
+                        "carpet_area": 1150,
+                        "url": "https://www.99acres.com/99-101",
+                    }
+                ],
+            })
+        if "magicbricks" in url or request.url.host == "api.mb.test":
+            return httpx.Response(200, json={
+                "success": True,
+                "total": 8,
+                "page": 1,
+                "next_page": None,
+                "credits_used": 1,
+                "fetched_at": "2026-12-03T09:15:00Z",
+                "results": [
+                    {
+                        "id": "MB-202",
+                        "title": "Brigade Lakefront 2 BHK",
+                        "purpose": "sale",
+                        "type": "2 BHK Flat",
+                        "locality": "Whitefield",
+                        "city": "Bangalore",
+                        "bedrooms": 2,
+                        "price": 10500000,
+                        "carpet_area": 1080,
+                        "carpet_area_unit": "sqft",
+                        "url": "https://www.magicbricks.com/mb-202",
+                    }
+                ],
+            })
+        if "nobroker" in url or request.url.host == "api.nb.test":
+            return httpx.Response(200, json={
+                "success": True,
+                "total": 5,
+                "page": 1,
+                "next_page": 2,
+                "credits_used": 1,
+                "fetched_at": "2026-12-04T11:30:00Z",
+                "results": [
+                    {
+                        "id": "NB-303",
+                        "title": "Sumadhura Eden Garden 2 BHK",
+                        "kind": "buy",
+                        "type": "2 BHK",
+                        "locality": "Whitefield",
+                        "city": "Bangalore",
+                        "price": 9800000,
+                        "size_sqft": 1020,
+                        "url": "https://www.nobroker.in/nb-303",
+                    }
+                ],
+            })
+        return httpx.Response(404, json={"success": False, "error": "not found"})
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        tool_executor, "_create_live_provider",
+        lambda: ApishPropertyProvider(
+            "test-key", base_url="https://api.99.test",
+            client=httpx.AsyncClient(transport=transport),
+        ),
+    )
+    monkeypatch.setattr(
+        tool_executor, "_create_magicbricks_provider",
+        lambda: MagicbricksProvider(
+            "test-key", base_url="https://api.mb.test",
+            client=httpx.AsyncClient(transport=transport),
+        ),
+    )
+    monkeypatch.setattr(
+        tool_executor, "_create_nobroker_provider",
+        lambda: NoBrokerProvider(
+            "test-key", base_url="https://api.nb.test",
+            client=httpx.AsyncClient(transport=transport),
+        ),
+    )
+
+    sid = chat.new_session()
+    r = chat.turn(
+        sid, "Find 2 BHK in Whitefield, Bangalore",
+        tool("search_live_properties", {"location": "Whitefield, Bangalore", "configuration": "2 BHK"}),
+        say("Found 3 listings across 99acres, Magicbricks, and NoBroker."),
+    )
+    payload = chat.tool_payloads(key="multi_provider")[0]
+    assert len(seen_urls) == 3, f"seen_urls={seen_urls}, providers={payload['providers']}"
+    assert payload["total"] == 3 and payload["shown"] == 3
+    assert payload["credits"]["used_this_search"] == 3
+    assert payload["credits"]["used_in_conversation"] == 3
+    assert payload["credits"]["limit_per_conversation"] == config.LIVE_CREDITS_PER_CONVERSATION
+    assert payload["credits"]["remaining"] == config.LIVE_CREDITS_PER_CONVERSATION - 3
+    by_id = {c["listing_id"]: c for c in r["live_listings"]}
+    assert set(by_id) == {"99-101", "MB-202", "NB-303"}
+    assert by_id["99-101"]["fetched_at"] != by_id["MB-202"]["fetched_at"]
+    assert by_id["MB-202"]["fetched_at"] != by_id["NB-303"]["fetched_at"]
+
+
+def test_external_cancellation_settles_holds_and_cancels_child_tasks():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from backend.database import Base
+    from backend.models.live_credit import LiveCreditEntry
+    from backend.services.inventory.sql_ledger import SqlCreditLedger
+
+    async def _run_cancel_in_memory():
+        started = 0
+        still_running = 0
+        gate = asyncio.Event()
+
+        class _SlowProvider(MockPropertyProvider):
+            async def search(self, criteria):
+                nonlocal started, still_running
+                started += 1
+                still_running += 1
+                if started == 2:
+                    gate.set()
+                try:
+                    await asyncio.sleep(5)
+                finally:
+                    still_running -= 1
+
+        mem_ledger = InMemoryCreditLedger()
+        mps = MultiProviderSearch(
+            {
+                "99acres": _SlowProvider(source_name="s1"),
+                "magicbricks": _SlowProvider(source_name="s2"),
+            },
+            ledger=mem_ledger,
+            policy=CreditPolicy(limit_per_conversation=5),
+            usage=ProviderUsageTracker(),
+        )
+        task = asyncio.create_task(mps.search("conv-cancel", CRIT, request_id="req-c"))
+        await gate.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # No child provider task left running; holds settled conservatively (1 each).
+        assert still_running == 0
+        assert mem_ledger.used("conv-cancel") == 2
+        assert mps._ledger._holds == {}
+
+    run(_run_cancel_in_memory())
+
+    async def _run_cancel_sql():
+        engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+        Base.metadata.create_all(bind=engine)
+        SessionLocal = sessionmaker(bind=engine)
+        gate = asyncio.Event()
+
+        class _SlowSqlProvider(MockPropertyProvider):
+            async def search(self, criteria):
+                gate.set()
+                await asyncio.sleep(5)
+
+        with SessionLocal() as db:
+            sql_ledger = SqlCreditLedger(db)
+            mps = MultiProviderSearch(
+                {"99acres": _SlowSqlProvider(source_name="s1")},
+                ledger=sql_ledger,
+                policy=CreditPolicy(limit_per_conversation=5),
+                usage=ProviderUsageTracker(),
+            )
+            task = asyncio.create_task(mps.search("202", CRIT, request_id="req-sql-c"))
+            await gate.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            rows = db.query(LiveCreditEntry).filter(LiveCreditEntry.conversation_id == 202).all()
+            assert len(rows) == 1
+            assert rows[0].outcome == "failed"
+            assert rows[0].failure_kind == "CancelledError"
+            assert rows[0].credits_unconfirmed == 1
+
+    run(_run_cancel_sql())
+
+
+def test_agent_turn_external_cancellation_restores_sql_credit_hold(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from backend.database import Base
+    from backend.models.conversation import Conversation
+    from backend.models.live_credit import LiveCreditEntry
+    from backend.models.message import Message
+    from backend.orchestrator import router
+    from backend.orchestrator.schemas import AgentRequest
+    from backend.services.inventory.sql_ledger import SqlCreditLedger
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine)
+
+    with SessionLocal() as db:
+        conv = Conversation(channel="browser_text", external_session_id="cancel-sess-1")
+        db.add(conv)
+        db.commit()
+        conv_id = conv.conversation_id
+
+        async def _fake_run_agent_loop(*, session, session_id, incoming_message):
+            session.add(Message(conversation_id=conv_id, turn_id=1, role="customer", content=incoming_message))
+            ledger = SqlCreditLedger(session)
+            ledger.reserve(str(conv_id), "99acres", "req-turn-cancel")
+            ledger.settle(
+                str(conv_id), "99acres", "req-turn-cancel",
+                consumed=0, unconfirmed=1, outcome="failed", failure_kind="CancelledError",
+            )
+            raise asyncio.CancelledError()
+
+        monkeypatch.setattr(router, "run_agent_loop", _fake_run_agent_loop)
+        with pytest.raises(asyncio.CancelledError):
+            run(router.agent_turn(AgentRequest(session_id="cancel-sess-1", message="hi"), db=db))
+
+        # Customer message rolled back, but live credit hold was restored.
+        assert db.query(Message).filter(Message.conversation_id == conv_id).count() == 0
+        rows = db.query(LiveCreditEntry).filter(LiveCreditEntry.conversation_id == conv_id).all()
+        assert len(rows) == 1
+        assert rows[0].credits_unconfirmed == 1
+        assert rows[0].outcome == "failed"

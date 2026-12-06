@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from dataclasses import dataclass, field
-from typing import Dict, List, Mapping, Optional
+from typing import Dict, List, Mapping, Optional, Tuple
 
 from .base import PropertyProvider
 from .credits import CreditLedger, CreditPolicy
@@ -51,10 +52,131 @@ class MultiOutcome:
     outcomes: Mapping[str, ProviderOutcome]
     listings: List[NormalizedProperty] = field(default_factory=list)
     duplicates: List[DuplicateGroup] = field(default_factory=list)
+    credits_used_total: Optional[int] = None
+    credits_limit: Optional[int] = None
 
     @property
     def any_listings(self) -> bool:
         return bool(self.listings)
+
+
+class _SynchronizedLedger:
+    """Serialize synchronous ledger/Session calls across concurrent providers."""
+
+    def __init__(self, inner: CreditLedger) -> None:
+        self._inner = inner
+        self._lock = threading.Lock()
+
+    def used(self, conversation_id: str) -> int:
+        with self._lock:
+            return self._inner.used(conversation_id)
+
+    def add(self, conversation_id: str, credits: int) -> None:
+        with self._lock:
+            self._inner.add(conversation_id, credits)
+
+    def reserve(
+        self,
+        conversation_key: str,
+        provider: str,
+        request_id: str,
+        *,
+        hold: int = 1,
+    ) -> str:
+        with self._lock:
+            return str(
+                self._inner.reserve(
+                    conversation_key, provider, request_id, hold=hold
+                )
+            )
+
+    def settle(
+        self,
+        conversation_key: str,
+        provider: str,
+        request_id: str,
+        *,
+        consumed: int,
+        unconfirmed: int,
+        outcome: str,
+        failure_kind: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            self._inner.settle(
+                conversation_key,
+                provider,
+                request_id,
+                consumed=consumed,
+                unconfirmed=unconfirmed,
+                outcome=outcome,
+                failure_kind=failure_kind,
+            )
+
+
+class _ReservingLedgerAdapter:
+    """Add atomic reserve/settle semantics around ledgers without reserve()."""
+
+    def __init__(self, inner: CreditLedger) -> None:
+        self._inner = inner
+        self._lock = threading.Lock()
+        self._holds: Dict[Tuple[str, str, str], int] = {}
+        self._settled: set[Tuple[str, str, str]] = set()
+
+    def _used_unlocked(self, conversation_id: str) -> int:
+        held = sum(v for (cid, _, _), v in self._holds.items() if cid == conversation_id)
+        return self._inner.used(conversation_id) + held
+
+    def used(self, conversation_id: str) -> int:
+        with self._lock:
+            return self._used_unlocked(conversation_id)
+
+    def add(self, conversation_id: str, credits: int) -> None:
+        with self._lock:
+            self._inner.add(conversation_id, credits)
+
+    def reserve(
+        self,
+        conversation_key: str,
+        provider: str,
+        request_id: str,
+        *,
+        hold: int = 1,
+    ) -> str:
+        key = (conversation_key, provider, str(request_id))
+        with self._lock:
+            if key in self._holds or key in self._settled:
+                return "duplicate"
+            self._holds[key] = hold
+            return "reserved"
+
+    def settle(
+        self,
+        conversation_key: str,
+        provider: str,
+        request_id: str,
+        *,
+        consumed: int,
+        unconfirmed: int,
+        outcome: str,
+        failure_kind: Optional[str] = None,
+    ) -> None:
+        key = (conversation_key, provider, str(request_id))
+        with self._lock:
+            if key not in self._holds:
+                if key in self._settled:
+                    return
+                raise KeyError("no reservation exists for this request")
+            self._holds.pop(key)
+            self._settled.add(key)
+            total = consumed + unconfirmed
+            if total > 0:
+                self._inner.add(conversation_key, total)
+
+
+def _wrap_ledger(ledger: CreditLedger) -> CreditLedger:
+    if hasattr(ledger, "reserve") and hasattr(ledger, "settle"):
+        return _SynchronizedLedger(ledger)
+    return _ReservingLedgerAdapter(ledger)
 
 
 class MultiProviderSearch:
@@ -71,7 +193,7 @@ class MultiProviderSearch:
         timeout_seconds: Optional[float] = None,
     ) -> None:
         self._providers = dict(providers)
-        self._ledger = ledger
+        self._ledger = _wrap_ledger(ledger)
         self._policy = policy
         self._cache = cache
         self._usage = usage
@@ -85,13 +207,32 @@ class MultiProviderSearch:
         criteria: SearchCriteria,
         *,
         request_id: str,
+        skipped_providers: Optional[Mapping[str, str]] = None,
     ) -> MultiOutcome:
         semaphore = asyncio.Semaphore(self._semaphore_size)
+        skipped = skipped_providers or {}
         tasks = [
-            self._one(key, provider, conversation_key, criteria, request_id, semaphore)
+            asyncio.create_task(
+                self._one(
+                    key,
+                    provider,
+                    conversation_key,
+                    criteria,
+                    request_id,
+                    semaphore,
+                    skipped_reason=skipped.get(key),
+                )
+            )
             for key, provider in self._providers.items()
         ]
-        results = await asyncio.gather(*tasks)
+        try:
+            results = await asyncio.gather(*tasks)
+        except asyncio.CancelledError:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         outcomes = {r.key: r for r in results}
 
         merged: List[NormalizedProperty] = []
@@ -99,7 +240,13 @@ class MultiProviderSearch:
             if r.outcome and r.outcome.result:
                 merged.extend(r.outcome.result.listings)
         kept, groups = group_across_sources(merged)
-        return MultiOutcome(outcomes=outcomes, listings=kept, duplicates=groups)
+        return MultiOutcome(
+            outcomes=outcomes,
+            listings=kept,
+            duplicates=groups,
+            credits_used_total=self._ledger.used(conversation_key),
+            credits_limit=self._policy.limit_per_conversation,
+        )
 
     async def _one(
         self,
@@ -109,9 +256,14 @@ class MultiProviderSearch:
         criteria: SearchCriteria,
         request_id: str,
         semaphore: asyncio.Semaphore,
+        *,
+        skipped_reason: Optional[str] = None,
     ) -> ProviderOutcome:
         spec = PROVIDER_SPECS.get(key)
         portal = spec.portal if spec else key
+
+        if skipped_reason:
+            return ProviderOutcome(key, portal, None, skipped_reason=skipped_reason)
 
         if self._daily_limit and self._usage.credits_today(key) >= self._daily_limit:
             self._usage.record(
@@ -135,7 +287,35 @@ class MultiProviderSearch:
                 outcome = await (
                     asyncio.wait_for(call, self._timeout) if self._timeout else call
                 )
+            except asyncio.CancelledError:
+                if hasattr(self._ledger, "settle"):
+                    try:
+                        self._ledger.settle(
+                            conversation_key,
+                            provider.source_name,
+                            f"{request_id}:{key}",
+                            consumed=0,
+                            unconfirmed=1,
+                            outcome=FAILED,
+                            failure_kind="CancelledError",
+                        )
+                    except KeyError:
+                        pass
+                raise
             except Exception as exc:  # noqa: BLE001 - one provider must not sink the rest
+                if hasattr(self._ledger, "settle"):
+                    try:
+                        self._ledger.settle(
+                            conversation_key,
+                            provider.source_name,
+                            f"{request_id}:{key}",
+                            consumed=0,
+                            unconfirmed=1,
+                            outcome=FAILED,
+                            failure_kind=type(exc).__name__,
+                        )
+                    except KeyError:
+                        pass
                 logger.error("provider %s failed unexpectedly (%s)", key, type(exc).__name__)
                 self._usage.record(
                     key, conversation_key=conversation_key, request_id=f"{request_id}:{key}",
