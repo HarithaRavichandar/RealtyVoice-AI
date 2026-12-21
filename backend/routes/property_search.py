@@ -17,6 +17,7 @@ from ..schemas.property_search import (
     PropertySearchResponse,
     PropertyDetailResponse,
     PropertySearchItem,
+    orm_to_property_item,
 )
 
 router = APIRouter()
@@ -32,31 +33,7 @@ def get_property_search_service() -> PropertySearchService:
 
 # Helper to convert ORM model to response item.
 def _orm_to_item(prop) -> PropertySearchItem:
-    # Derive provenance fields
-    price_note = "demo data" if prop.source_name == "synthetic" else "historical"
-    is_synthetic = prop.source_name == "synthetic"
-    # Build the schema instance using the ORM fields plus derived ones
-    data = {
-        "property_id": prop.property_id,
-        "project_name": prop.project_name,
-        "location": prop.location,
-        "property_type": prop.property_type,
-        "configuration": prop.configuration,
-        "price_min": prop.price_min,
-        "price_max": prop.price_max,
-        "listing_price": prop.listing_price,
-        "possession_date": prop.possession_date,
-        "amenities": prop.amenities,
-        "nearby_locations": prop.nearby_locations,
-        "availability_status": prop.availability_status,
-        "description": prop.description,
-        "source_name": prop.source_name,
-        "is_synthetic": is_synthetic,
-        "price_note": price_note,
-        "created_at": prop.created_at,
-        "updated_at": prop.updated_at,
-    }
-    return PropertySearchItem(**data)
+    return orm_to_property_item(prop, schema_cls=PropertySearchItem)
 
 # ---------------------------------------------------------------------
 # /properties/search

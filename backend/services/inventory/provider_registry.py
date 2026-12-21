@@ -60,10 +60,18 @@ PROVIDER_SPECS: Mapping[str, ProviderSpec] = {
         "Magicbricks' own permission is not established.",
     ),
     "housing": ProviderSpec(
-        "housing", "Housing.com", "Init Computer", "PROVIDER_HOUSING_ENABLED",
-        ComplianceStatus.NOT_REVIEWED, False,
-        "The Init Computer Housing.com page was paused when checked ('This "
-        "deployment is temporarily paused'); no adapter built.",
+        "housing", "Housing.com", "Scrappa", "PROVIDER_HOUSING_ENABLED",
+        ComplianceStatus.DOCUMENTATION_VERIFIED, True,
+        "HousingComProvider built from verified Scrappa Housing.com API documentation: "
+        "GET /api/housing-com/search with X-API-KEY; required parameters service (buy/rent) "
+        "and city; optional location, price_min, price_max, bedrooms (1rk,1-5,5+), "
+        "property_type (apartment, independent_house, independent_floor, studio, duplex, "
+        "penthouse, villa), furnishing (rent only), page; response envelope data.listings[] "
+        "with nested price, area, location objects; pagination via data.page, data.has_more, "
+        "data.total_count; 1 credit per search; HTTP 404/422/503 are non-billable. "
+        "Housing.com's own commercial permission is not established; Scrappa API access "
+        "does not imply Housing.com authorization. Offline adapter tests pass; live validation "
+        "pending in Phase 6F.",
     ),
     "nobroker": ProviderSpec(
         "nobroker", "NoBroker", "API.SH", "PROVIDER_NOBROKER_ENABLED",

@@ -78,6 +78,13 @@ async def lifespan(app: FastAPI):
         ensure_live_credit_ledger_table(engine)
     except Exception:  # live search simply stays unavailable without the table
         logger.exception("Live credit ledger table creation failed")
+    try:
+        from backend.database import engine
+        from backend.services.schema_upgrades import ensure_live_property_interest_tables
+
+        ensure_live_property_interest_tables(engine)
+    except Exception:
+        logger.exception("Live property interest tables creation failed")
     yield
     logger.info("RealtyVoice AI shutting down")
 

@@ -16,6 +16,8 @@ Rules enforced here (roadmap decisions 3, 4 and 6):
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import dataclasses
 import logging
 from dataclasses import dataclass
@@ -30,7 +32,12 @@ from .base import PropertyProvider
 from .credits import CreditLedger, CreditPolicy, InMemoryCreditLedger
 from .dedup import dedupe
 from .result_cache import LiveResultCache, cache_key
-from .errors import InventoryConfigError, InventoryError, InventoryRequestError
+from .errors import (
+    InventoryBudgetError,
+    InventoryConfigError,
+    InventoryError,
+    InventoryRequestError,
+)
 from .models import (
     EXCLUDED_BEDROOMS_MISMATCH,
     EXCLUDED_BUDGET_MISMATCH,
@@ -151,6 +158,114 @@ def _apply_checks(
     return dataclasses.replace(listing, checks=checks), None
 
 
+class _SubcallReservation:
+    """One pre-reserved auxiliary provider call (e.g. locality autocomplete)."""
+
+    def __init__(
+        self,
+        scope: "_SubcallCreditScope",
+        sub_request_id: str,
+        *,
+        reserving: bool,
+    ) -> None:
+        self._scope = scope
+        self._sub_request_id = sub_request_id
+        self._reserving = reserving
+        self._settled = False
+
+    def settle(
+        self,
+        confirmed: int,
+        unconfirmed: int,
+        outcome: str,
+        failure_kind: Optional[str] = None,
+    ) -> None:
+        if self._settled:
+            return
+        self._settled = True
+        if self._reserving:
+            self._scope._ledger.settle(
+                self._scope._conversation_key,
+                self._scope._source_name,
+                self._sub_request_id,
+                consumed=confirmed,
+                unconfirmed=unconfirmed,
+                outcome=outcome,
+                failure_kind=failure_kind,
+            )
+        elif confirmed + unconfirmed:
+            self._scope._ledger.add(
+                self._scope._conversation_key,
+                confirmed + unconfirmed,
+            )
+        self._scope.confirmed += confirmed
+        self._scope.unconfirmed += unconfirmed
+
+
+class _SubcallCreditScope:
+    """Allows a provider to reserve/settle an auxiliary call within the same conversation cap."""
+
+    def __init__(
+        self,
+        *,
+        ledger: CreditLedger,
+        policy: CreditPolicy,
+        conversation_key: str,
+        source_name: str,
+        request_id: Optional[str],
+        reserving: bool,
+    ) -> None:
+        self._ledger = ledger
+        self._policy = policy
+        self._conversation_key = conversation_key
+        self._source_name = source_name
+        self._request_id = request_id
+        self._reserving = reserving
+        # Non-reserving ledgers do not hold the main /search credit ahead of time,
+        # so account for it when checking whether an auxiliary call fits the cap.
+        self._pending_main = 0 if reserving else 1
+        self.confirmed = 0
+        self.unconfirmed = 0
+        self.dispatch_tracked = False
+        self.search_dispatched = False
+
+    def mark_dispatch_tracked(self) -> None:
+        self.dispatch_tracked = True
+
+    def mark_search_dispatched(self) -> None:
+        self.dispatch_tracked = True
+        self.search_dispatched = True
+
+    def can_reserve(self) -> bool:
+        return (
+            self._ledger.used(self._conversation_key) + self._pending_main
+            < self._policy.limit_per_conversation
+        )
+
+    def try_reserve(self, sub_key: str) -> Optional[_SubcallReservation]:
+        if not self.can_reserve():
+            return None
+        sub_request_id = f"{self._request_id}:{sub_key}" if self._request_id else sub_key
+        if self._reserving:
+            if (
+                self._ledger.reserve(
+                    self._conversation_key,
+                    self._source_name,
+                    sub_request_id,
+                )
+                == "duplicate"
+            ):
+                return None
+        return _SubcallReservation(
+            self, sub_request_id, reserving=self._reserving
+        )
+
+
+_CURRENT_CREDIT_SCOPE: contextvars.ContextVar[Optional[_SubcallCreditScope]] = (
+    contextvars.ContextVar("_CURRENT_CREDIT_SCOPE", default=None)
+)
+
+
 class InventorySearchService:
     """Runs one search against one named inventory."""
 
@@ -231,44 +346,104 @@ class InventorySearchService:
             )
 
         def settle(confirmed: int, unconfirmed: int, outcome: str,
-                   kind: Optional[FailureKind] = None) -> None:
+                   kind: Optional[FailureKind] = None,
+                   *,
+                   kind_text: Optional[str] = None) -> None:
             """Record the final credit position of this request."""
             if reserving:
                 self._ledger.settle(
                     conversation_key, provider.source_name, request_id,
                     consumed=confirmed, unconfirmed=unconfirmed, outcome=outcome,
-                    failure_kind=kind.value if kind else None,
+                    failure_kind=kind.value if kind else kind_text,
                 )
             elif confirmed + unconfirmed:
                 self._ledger.add(conversation_key, confirmed + unconfirmed)
 
+        scope = (
+            _SubcallCreditScope(
+                ledger=self._ledger,
+                policy=self._policy,
+                conversation_key=conversation_key,
+                source_name=provider.source_name,
+                request_id=request_id,
+                reserving=reserving,
+            )
+            if live
+            else None
+        )
+        token = _CURRENT_CREDIT_SCOPE.set(scope)
         try:
             result = await provider.search(criteria)
+        except InventoryBudgetError:
+            settle(0, 0, CREDIT_LIMIT_REACHED)
+            return self._failure(
+                provider, CREDIT_LIMIT_REACHED, None,
+                (scope.confirmed + scope.unconfirmed) if scope else 0,
+                conversation_key, limit, request_id=request_id,
+                confirmed=scope.confirmed if scope else 0,
+                unconfirmed=scope.unconfirmed if scope else 0,
+            )
         except InventoryRequestError:
             settle(0, 0, INVALID_REQUEST)
-            return self._failure(provider, INVALID_REQUEST, None, 0, conversation_key, limit,
-                                 request_id=request_id)
+            return self._failure(
+                provider, INVALID_REQUEST, None,
+                (scope.confirmed + scope.unconfirmed) if scope else 0,
+                conversation_key, limit, request_id=request_id,
+                confirmed=scope.confirmed if scope else 0,
+                unconfirmed=scope.unconfirmed if scope else 0,
+            )
         except InventoryConfigError:
             settle(0, 0, NOT_CONFIGURED, FailureKind.AUTH_FAILURE)
-            return self._failure(provider, NOT_CONFIGURED, FailureKind.AUTH_FAILURE, 0,
-                                 conversation_key, limit, request_id=request_id)
+            return self._failure(
+                provider, NOT_CONFIGURED, FailureKind.AUTH_FAILURE,
+                (scope.confirmed + scope.unconfirmed) if scope else 0,
+                conversation_key, limit, request_id=request_id,
+                confirmed=scope.confirmed if scope else 0,
+                unconfirmed=scope.unconfirmed if scope else 0,
+            )
         except InventoryError as exc:
-            # Refused calls are free per the API.SH documentation. Any other
-            # failure after the request was sent is counted conservatively,
+            # Refused calls and explicitly non-billable responses are free.
+            # Any other failure after the request was sent is counted conservatively,
             # but as unconfirmed: its real cost is not known.
             charge = 0
-            if live and exc.request_sent and exc.failure_kind not in _FREE_FAILURES:
+            if (
+                live
+                and exc.request_sent
+                and exc.failure_kind not in _FREE_FAILURES
+                and getattr(exc, "billable", None) is not False
+            ):
                 charge = 1
             settle(0, charge, FAILED, exc.failure_kind)
-            return self._failure(provider, FAILED, exc.failure_kind, charge, conversation_key,
-                                 limit, request_id=request_id, unconfirmed=charge)
-        except Exception:
-            # A call may have been made: keep the conservative hold.
-            if reserving:
-                pass  # the pending hold already counts
-            elif live:
-                self._ledger.add(conversation_key, 1)
+            total_confirmed = scope.confirmed if scope else 0
+            total_unconfirmed = charge + (scope.unconfirmed if scope else 0)
+            total_charge = charge + total_confirmed + (scope.unconfirmed if scope else 0)
+            return self._failure(
+                provider, FAILED, exc.failure_kind, total_charge, conversation_key,
+                limit, request_id=request_id, confirmed=total_confirmed,
+                unconfirmed=total_unconfirmed,
+            )
+        except asyncio.CancelledError:
+            if live:
+                unconfirmed_main = (
+                    0
+                    if (scope is not None and scope.dispatch_tracked and not scope.search_dispatched)
+                    else 1
+                )
+                settle(0, unconfirmed_main, FAILED, kind_text="CancelledError")
             raise
+        except Exception as exc:
+            # A call may have been made: keep the conservative hold when dispatched
+            # (or when dispatch state is unknown for providers without tracking).
+            if live:
+                unconfirmed_main = (
+                    0
+                    if (scope is not None and scope.dispatch_tracked and not scope.search_dispatched)
+                    else 1
+                )
+                settle(0, unconfirmed_main, FAILED, kind_text=type(exc).__name__)
+            raise
+        finally:
+            _CURRENT_CREDIT_SCOPE.reset(token)
 
         confirmed = unconfirmed = 0
         if live:
@@ -277,7 +452,9 @@ class InventorySearchService:
             else:
                 unconfirmed = 1  # call succeeded but its cost was not reported
             settle(confirmed, unconfirmed, OK if result.listings else NO_RESULTS)
-        charged = confirmed + unconfirmed
+        total_confirmed = confirmed + (scope.confirmed if scope else 0)
+        total_unconfirmed = unconfirmed + (scope.unconfirmed if scope else 0)
+        charged = total_confirmed + total_unconfirmed
         if key is not None:
             self._cache.put(key, result)
 
@@ -292,8 +469,8 @@ class InventorySearchService:
             credits_charged=charged,
             credits_used_total=self._ledger.used(conversation_key) if live else None,
             credits_limit=limit,
-            credits_confirmed=confirmed,
-            credits_unconfirmed=unconfirmed,
+            credits_confirmed=total_confirmed,
+            credits_unconfirmed=total_unconfirmed,
             request_id=request_id,
         )
 
@@ -308,12 +485,10 @@ class InventorySearchService:
         limit: Optional[int],
         *,
         request_id: Optional[str] = None,
+        confirmed: int = 0,
         unconfirmed: int = 0,
     ) -> InventoryOutcome:
         live = provider.is_live
-        # With a reserving ledger the charge was already recorded by settle().
-        if charge and not (request_id is not None and hasattr(self._ledger, "reserve")):
-            self._ledger.add(conversation_key, charge)
         message = _MESSAGES.get(status) if status != FAILED else CUSTOMER_MESSAGES.get(kind)
         return InventoryOutcome(
             status=status,
@@ -324,6 +499,7 @@ class InventorySearchService:
             credits_charged=charge,
             credits_used_total=self._ledger.used(conversation_key) if live else None,
             credits_limit=limit,
+            credits_confirmed=confirmed,
             credits_unconfirmed=unconfirmed,
             request_id=request_id,
         )

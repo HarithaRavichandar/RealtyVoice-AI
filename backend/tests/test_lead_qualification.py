@@ -176,7 +176,7 @@ def test_requirements_saved_before_registration_are_copied_to_the_lead(dbsession
     run(dbsession, convo, "update_customer_requirements",
         location="Bengaluru", budget_max="8000000", configuration="2 BHK",
         purchase_timeline="within 3 months", visit_readiness="maybe", contact_preference="whatsapp")
-    run(dbsession, convo, "register_lead", customer_name="Asha", phone="9876543210")
+    run(dbsession, convo, "register_lead", customer_name="Asha", phone="9876543210", contact_storage_consent=True)
 
     lead = lead_of(dbsession, convo)
     assert (lead.purchase_timeline, lead.visit_readiness, lead.contact_preference) == (
@@ -189,7 +189,7 @@ def test_requirements_saved_before_registration_are_copied_to_the_lead(dbsession
 
 
 def test_later_updates_refresh_the_stored_score(dbsession, convo):
-    run(dbsession, convo, "register_lead", phone="9876543210")
+    run(dbsession, convo, "register_lead", phone="9876543210", contact_storage_consent=True)
     lead = lead_of(dbsession, convo)
     assert lead.buyer_intent == "browsing"
     assert float(lead.qualification_score) == 10
@@ -205,7 +205,7 @@ def test_later_updates_refresh_the_stored_score(dbsession, convo):
 
 
 def test_clearing_a_field_removes_its_points(dbsession, convo):
-    run(dbsession, convo, "register_lead", phone="9876543210")
+    run(dbsession, convo, "register_lead", phone="9876543210", contact_storage_consent=True)
     run(dbsession, convo, "update_customer_requirements", purchase_timeline="immediate")
     assert lead_of(dbsession, convo).score_breakdown["purchase_timeline"]["points"] == 20
     run(dbsession, convo, "update_customer_requirements", purchase_timeline=None)
@@ -220,7 +220,7 @@ def test_no_qualification_in_the_response_before_a_lead_exists(dbsession, convo)
 
 
 def test_revoked_contact_storage_consent_removes_contact_points(dbsession, convo):
-    run(dbsession, convo, "register_lead", customer_name="Asha", phone="9876543210", email="a@example.com")
+    run(dbsession, convo, "register_lead", customer_name="Asha", phone="9876543210", email="a@example.com", contact_storage_consent=True)
     lead = lead_of(dbsession, convo)
     assert lead.score_breakdown["contact_completeness"]["points"] == 20
 

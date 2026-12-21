@@ -7,74 +7,240 @@
     <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
 <body>
-    <!-- Header with branding and connection status -->
+    <a href="#main-workspace" class="skip-link">Skip to main content</a>
+
+    <!-- Compact application header -->
     <header class="header" role="banner">
-        <h1>RealtyVoice AI</h1>
+        <div class="brand-group">
+            <h1>RealtyVoice AI</h1>
+            <span class="brand-subtitle">Property Assistant</span>
+        </div>
         <div class="header-controls">
+            <button id="new-chat-btn" class="header-btn" type="button" title="Start a new conversation">
+                New Conversation
+            </button>
             <label class="handsfree-toggle" for="handsfree-toggle"
                    title="After each spoken reply, listen again automatically">
                 <input id="handsfree-toggle" type="checkbox" />
                 <span>Hands-free</span>
             </label>
-            <div id="conn-status" class="status" aria-live="polite">Connecting…</div>
+            <div id="conn-status" class="status" role="status" aria-live="polite">Connecting…</div>
         </div>
     </header>
 
-    <!-- Main interactive area -->
-    <main class="chat-container" role="main">
-        <!-- Welcome panel with suggested prompts -->
-        <section id="welcome" class="welcome-panel" aria-label="Welcome">
-            <h2>Welcome!</h2>
-            <p>Ask me about properties, pricing, or anything real‑estate‑related.</p>
-            <div class="suggestions" role="group" aria-label="Suggested prompts">
-                <button class="suggest-btn" type="button">Show me apartments in Delhi</button>
-                <button class="suggest-btn" type="button">What are the price ranges for villas?</button>
-                <button class="suggest-btn" type="button">Tell me about upcoming projects</button>
-            </div>
-        </section>
-
-        <!-- Chat message display -->
-        <section id="chat" class="chat-panel" aria-label="Chat messages" hidden></section>
-
-        <!-- Compact customer requirements panel -->
-        <section id="requirements" class="requirements-panel" aria-label="Customer requirements" hidden>
-            <h3>Collected Requirements</h3>
-            <ul id="requirements-list"></ul>
-        </section>
-
-        <!-- Matched properties cards panel -->
-        <section id="properties" class="properties-panel" aria-label="Matched properties" hidden>
-            <h3>Matched Properties</h3>
-            <div id="properties-list" class="properties-grid"></div>
-        </section>
-    </main>
-
-    <!-- Input bar with textarea, send button, and microphone -->
-    <footer class="input-bar" role="form" aria-label="Message input">
-        <label for="msg-input" class="visually-hidden">Your message</label>
-        <textarea id="msg-input"
-                  rows="1"
-                  placeholder="Type your message…"
-                  autocomplete="off"
-                  aria-label="Message input"
-                  aria-multiline="true"></textarea>
-        <button id="send-btn" class="send-btn" type="button" disabled>Send</button>
-        <button id="mic-btn" class="mic-btn" type="button" title="Tap to speak" aria-label="Start voice input" aria-pressed="false">
-            <span id="mic-icon" class="mic-icon">🎤</span>
+    <!-- Mobile / Tablet panel navigation -->
+    <nav class="mobile-tabs" role="tablist" aria-label="Workspace sections">
+        <button id="tab-chat" class="mobile-tab active" type="button" role="tab"
+                aria-selected="true" aria-controls="conversation-panel" data-panel="chat">
+            Chat
         </button>
-    </footer>
+        <button id="tab-properties" class="mobile-tab" type="button" role="tab"
+                aria-selected="false" aria-controls="properties" data-panel="properties">
+            Properties <span id="tab-properties-count" class="tab-count" hidden>0</span>
+        </button>
+        <button id="tab-requirements" class="mobile-tab" type="button" role="tab"
+                aria-selected="false" aria-controls="requirements" data-panel="requirements">
+            Requirements
+        </button>
+    </nav>
 
-    <!-- Playback controls for spoken replies -->
-    <div id="playback-controls" class="playback-controls" role="group"
-         aria-label="Spoken reply controls" hidden>
-        <span id="playback-label" class="playback-label" aria-live="polite"></span>
-        <button id="pause-btn" class="playback-btn" type="button">Pause</button>
-        <button id="replay-btn" class="playback-btn" type="button">Replay</button>
-        <button id="stop-btn" class="playback-btn" type="button">Stop</button>
-    </div>
+    <!-- Three-panel desktop / conversation-first mobile workspace -->
+    <main id="main-workspace" class="workspace" role="main" tabindex="-1">
+        <!-- Left panel: Saved customer requirements -->
+        <aside id="requirements" class="panel requirements-panel" aria-label="Customer requirements" data-mobile-panel="requirements">
+            <div class="panel-header">
+                <h2>Saved Requirements</h2>
+                <button id="edit-req-btn" class="panel-action-btn" type="button" title="Update preferences in chat">
+                    Update
+                </button>
+            </div>
+            <p id="requirements-empty" class="panel-empty">
+                No preferences saved yet. Share your location, property type, BHK, or budget in chat.
+            </p>
+            <ul id="requirements-list" class="requirements-list" hidden></ul>
 
-    <!-- Voice status indicator -->
-    <div id="voice-status" class="voice-status" aria-live="polite"></div>
+            <!-- Saved Live Property Interests -->
+            <section id="saved-interests-section" class="conversion-section" aria-label="Saved property interests">
+                <div class="panel-header conversion-header">
+                    <h3>Saved Interests <span id="saved-interests-count" class="tab-count">0</span></h3>
+                </div>
+                <p id="saved-interests-empty" class="panel-empty">
+                    No saved live property interests yet.
+                </p>
+                <ul id="saved-interests-list" class="saved-interests-list" hidden></ul>
+            </section>
+
+            <!-- Contact Information & Lead Registration -->
+            <section id="contact-section" class="conversion-section" aria-label="Contact details">
+                <div class="panel-header conversion-header">
+                    <h3>Contact Details</h3>
+                </div>
+                <div id="contact-summary" class="contact-summary">No contact details saved yet.</div>
+                <form id="contact-form" class="conversion-form" novalidate>
+                    <label for="contact-name">Full Name</label>
+                    <input id="contact-name" type="text" autocomplete="name" placeholder="Your full name" />
+                    <label for="contact-phone">Phone Number</label>
+                    <input id="contact-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="10-digit mobile number" />
+                    <label for="contact-email">Email Address</label>
+                    <input id="contact-email" type="email" inputmode="email" autocomplete="email" placeholder="name@example.com" />
+                    <label for="contact-pref">Preferred Method</label>
+                    <select id="contact-pref">
+                        <option value="">Select preference (optional)</option>
+                        <option value="phone">Phone</option>
+                        <option value="email">Email</option>
+                        <option value="whatsapp">WhatsApp</option>
+                    </select>
+                    <label class="compare-checkbox-label consent-inline-label" for="contact-storage-consent">
+                        <input id="contact-storage-consent" type="checkbox" />
+                        <span>Allow storing my name, phone, or email for this inquiry (required to save contact details).</span>
+                    </label>
+                    <button id="save-contact-btn" class="card-btn card-btn-primary" type="submit">
+                        Save Contact Details
+                    </button>
+                </form>
+            </section>
+
+            <!-- Independent Purpose-Specific Consents -->
+            <section id="consent-section" class="conversion-section" aria-label="Permissions and consent">
+                <div class="panel-header conversion-header">
+                    <h3>Permissions &amp; Consent</h3>
+                </div>
+                <p class="conversion-note">Each permission is independent and optional.</p>
+                <div id="consent-controls" class="consent-controls"></div>
+            </section>
+
+            <!-- Authoritative Callback Status & Request Form -->
+            <section id="callback-section" class="conversion-section" aria-label="Callback requests">
+                <div class="panel-header conversion-header">
+                    <h3>Callback Request (IST)</h3>
+                    <button id="open-general-callback-btn" class="panel-action-btn" type="button">
+                        General Callback
+                    </button>
+                </div>
+                <div id="callback-status-card" class="callback-status-card" hidden></div>
+                <div id="callback-cancel-confirm" class="callback-status-card" role="alertdialog" aria-labelledby="cancel-confirm-title" aria-describedby="cancel-confirm-body" hidden>
+                    <strong id="cancel-confirm-title">Cancel callback request?</strong>
+                    <p id="cancel-confirm-body"></p>
+                    <div class="conversion-form-actions">
+                        <button id="keep-callback-btn" class="card-btn" type="button">Keep Request</button>
+                        <button id="confirm-cancel-callback-btn" class="card-btn card-btn-primary" type="button">Confirm Cancellation</button>
+                    </div>
+                </div>
+                <form id="callback-form" class="conversion-form" novalidate hidden>
+                    <p id="callback-form-mode" class="conversion-note"></p>
+                    <div id="callback-interest-picker" class="callback-interest-picker" hidden></div>
+                    <label for="callback-contact">Preferred Contact</label>
+                    <input id="callback-contact" type="text" placeholder="phone, email, or your saved number" required />
+                    <label for="callback-date">Preferred Date (IST)</label>
+                    <input id="callback-date" type="date" required />
+                    <label for="callback-time">Preferred Time (IST, Asia/Kolkata)</label>
+                    <div class="conversion-form-actions">
+                        <input id="callback-time" type="time" required />
+                        <button id="clear-callback-time-btn" class="card-btn" type="button" aria-label="Clear preferred time">Clear time</button>
+                    </div>
+                    <label for="callback-reason">Reason</label>
+                    <input id="callback-reason" type="text" placeholder="e.g. Discuss shortlisted property" required />
+                    <div class="conversion-form-actions">
+                        <button id="submit-callback-btn" class="card-btn card-btn-primary" type="submit">
+                            Submit Callback Request
+                        </button>
+                        <button id="cancel-callback-form-btn" class="card-btn" type="button">
+                            Close
+                        </button>
+                    </div>
+                </form>
+                <div id="callback-history" class="callback-history" hidden></div>
+            </section>
+        </aside>
+
+        <!-- Center panel: Voice and text conversation -->
+        <section id="conversation-panel" class="panel conversation-panel is-active-mobile" aria-label="Conversation" data-mobile-panel="chat">
+            <div class="conversation-scroll">
+                <!-- Welcome panel with suggested prompts -->
+                <section id="welcome" class="welcome-panel" aria-label="Welcome">
+                    <h2>Welcome to RealtyVoice AI</h2>
+                    <p>Speak or type to explore properties, compare options, or ask about pricing.</p>
+                    <div class="suggestions" role="group" aria-label="Suggested prompts">
+                        <button class="suggest-btn" type="button">Show me apartments in Delhi</button>
+                        <button class="suggest-btn" type="button">What are the price ranges for villas?</button>
+                        <button class="suggest-btn" type="button">Tell me about upcoming projects</button>
+                    </div>
+                </section>
+
+                <!-- Restore / transient error recovery banner -->
+                <div id="session-banner" class="session-banner" role="alert" hidden>
+                    <span id="session-banner-text"></span>
+                    <button id="session-retry-btn" class="banner-retry-btn" type="button">Retry</button>
+                </div>
+
+                <!-- Chat message display -->
+                <section id="chat" class="chat-panel" aria-label="Chat messages" aria-busy="false" hidden></section>
+            </div>
+
+            <!-- Spoken reply controls & voice status -->
+            <div id="playback-controls" class="playback-controls" role="group"
+                 aria-label="Spoken reply controls" hidden>
+                <span id="playback-label" class="playback-label" aria-live="polite"></span>
+                <div class="playback-actions">
+                    <button id="pause-btn" class="playback-btn" type="button">Pause</button>
+                    <button id="replay-btn" class="playback-btn" type="button">Replay</button>
+                    <button id="stop-btn" class="playback-btn" type="button">Stop</button>
+                </div>
+            </div>
+
+            <div id="voice-status" class="voice-status" aria-live="polite" hidden>
+                <span id="voice-status-text">Ready to speak</span>
+                <button id="voice-cancel-btn" class="playback-btn" type="button" hidden>Cancel</button>
+            </div>
+
+            <!-- Input bar with microphone, textarea, and send button -->
+            <footer class="input-bar" role="form" aria-label="Message input">
+                <button id="mic-btn" class="mic-btn" type="button" title="Tap to speak" aria-label="Start voice input" aria-pressed="false">
+                    <span id="mic-icon" class="mic-icon" aria-hidden="true">🎤</span>
+                </button>
+                <label for="msg-input" class="visually-hidden">Your message</label>
+                <textarea id="msg-input"
+                          rows="1"
+                          placeholder="Type your message or tap the mic…"
+                          autocomplete="off"
+                          aria-label="Message input"
+                          aria-multiline="true"></textarea>
+                <button id="send-btn" class="send-btn" type="button" disabled>Send</button>
+            </footer>
+        </section>
+
+        <!-- Right panel: Latest property recommendations -->
+        <aside id="properties" class="panel properties-panel" aria-label="Matched properties" data-mobile-panel="properties">
+            <div class="panel-header">
+                <h2>Recommendations</h2>
+                <span id="properties-badge" class="inventory-badge" hidden></span>
+            </div>
+            <div id="properties-batch-header" class="batch-header" hidden></div>
+            <section id="provider-coverage" class="coverage-panel" aria-label="Provider coverage" hidden></section>
+            <div id="compare-bar" class="compare-bar" hidden>
+                <span id="compare-status" class="compare-status" aria-live="polite">0 selected</span>
+                <div class="compare-actions">
+                    <button id="compare-selected-btn" class="card-btn card-btn-primary" type="button" disabled>
+                        Compare Selected
+                    </button>
+                    <button id="clear-compare-btn" class="card-btn" type="button" disabled>
+                        Clear
+                    </button>
+                </div>
+            </div>
+            <div id="properties-status" class="properties-status" role="status" aria-live="polite" hidden></div>
+            <p id="properties-empty" class="panel-empty">
+                Property matches will appear here once you search.
+            </p>
+            <div id="properties-list" class="properties-grid"></div>
+            <div id="pagination-controls" class="pagination-controls" hidden>
+                <button id="show-more-btn" class="show-more-btn" type="button">
+                    Show More Options
+                </button>
+                <span id="pagination-status" class="pagination-status" aria-live="polite"></span>
+            </div>
+        </aside>
+    </main>
 
     <script src="/static/js/app.js" type="module"></script>
 </body>

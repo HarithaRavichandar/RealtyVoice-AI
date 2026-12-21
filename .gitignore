@@ -39,3 +39,20 @@ Thumbs.db
 mappls_live_test.py
 
 full_diff.txt
+# Local diagnostics and temporary artifacts
+data/diagnostics/
+check_live.py
+project_structure.txt
+t.db*
+tatus --short
+# Generated logs and coverage
+*.log
+.coverage
+htmlcov/
+coverage/
+node_modules/
+# Additional database artifacts
+*.sqlite3-*
+*.db-journal
+*.db-wal
+*.db-shm

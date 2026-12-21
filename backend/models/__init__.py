@@ -11,3 +11,7 @@ from .callback import CallbackRequest
 from .consent import ConsentRecord
 from .lead_property_match import LeadPropertyMatch
 from .live_credit import LiveCreditEntry
+from .lead_live_property_interest import (
+    CallbackLivePropertyInterest,
+    LeadLivePropertyInterest,
+)

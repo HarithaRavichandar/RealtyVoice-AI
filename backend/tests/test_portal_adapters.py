@@ -24,9 +24,13 @@ from backend.services.inventory import (
     InventoryResponseError,
     SearchCriteria,
 )
+from backend.services.inventory.models import EXCLUDED_PROJECT_RECORDS
 from backend.services.inventory.portal_adapters import (
     EXCLUDED_LOCALITY_NOT_MATCHED,
     EXCLUDED_WRONG_PURPOSE,
+    HOUSING_LABEL,
+    HOUSING_SOURCE,
+    HousingComProvider,
     MagicbricksProvider,
     NoBrokerProvider,
     SquareYardsProvider,
@@ -36,6 +40,7 @@ from backend.services.inventory.portal_adapters import (
 from backend.services.inventory.provider_registry import (
     PROVIDER_SPECS,
     ComplianceStatus,
+    StubProvider,
     build_providers,
 )
 
@@ -490,6 +495,183 @@ def test_squareyards_bedroom_normalization_preserves_numeric_and_parses_four_plu
     assert by_id["104"].bedrooms is None and by_id["104"].bedrooms_min is None
 
 
+def test_housing_uses_scrappa_headers_and_excludes_projects_rent_pg_commercial():
+    seen = {}
+
+    def handler(request):
+        if request.url.path.endswith("/autocomplete"):
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "data": {
+                        "city": "Bangalore",
+                        "query": "Whitefield",
+                        "results": [
+                            {
+                                "id": "loc-wf",
+                                "name": "Whitefield, Bangalore",
+                                "type": "locality",
+                                "canonical": "/in/buy/bangalore/whitefield-gid/",
+                                "usable_in_search": True,
+                            }
+                        ],
+                    },
+                    "meta": {"billable": True, "endpoint_family": "autocomplete"},
+                },
+            )
+        seen["key"] = request.headers.get("x-api-key")
+        seen["accept"] = request.headers.get("accept")
+        seen["params"] = dict(request.url.params)
+        seen["url"] = str(request.url)
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "data": {
+                    "listings": [
+                        {
+                            "listing_id": "hc-1",
+                            "title": "2 BHK Apartment in Whitefield",
+                            "url": "https://housing.com/in/buy/resale/hc-1",
+                            "listing_type": "buy",
+                            "property_type": "apartment",
+                            "price": {"amount": 12500000, "currency": "INR", "display": "₹1.25 Cr"},
+                            "bedrooms": "2",
+                            "area": {"built_up": 1150, "unit": "sqft", "display": "1,150 sq ft"},
+                            "location": {"city": {"name": "Bangalore"}, "locality": {"name": "Whitefield"}},
+                            "bathrooms": 2,
+                            "furnishing": "Unfurnished",
+                        },
+                        {
+                            "listing_id": "hc-2",
+                            "title": "4+ BHK Villa in Whitefield",
+                            "url": "https://housing.com/in/buy/resale/hc-2",
+                            "listing_type": "resale",
+                            "property_type": "villa",
+                            "price": {"amount": 32000000, "currency": "INR", "display": "₹3.2 Cr"},
+                            "bedrooms": "5+",
+                            "area": {"built_up": 3200, "unit": "sqft", "display": "3,200 sq ft"},
+                            "location": {"city": {"name": "Bangalore"}, "locality": {"name": "Whitefield"}},
+                        },
+                        {
+                            "listing_id": "hc-3",
+                            "title": "1 RK Studio in Whitefield",
+                            "url": "https://housing.com/in/buy/resale/hc-3",
+                            "listing_type": "buy",
+                            "property_type": "studio",
+                            "price": {"amount": 4500000, "currency": "INR", "display": "₹45 Lac"},
+                            "bedrooms": "1rk",
+                            "area": {"built_up": 350, "unit": "sqft", "display": "350 sq ft"},
+                            "location": {"city": {"name": "Bangalore"}, "locality": {"name": "Whitefield"}},
+                        },
+                        {
+                            "listing_id": "hc-proj-1",
+                            "title": "Prestige New Project",
+                            "listing_kind": "project",
+                            "is_project": True,
+                            "price": {"min": 8000000, "max": 18000000, "currency": "INR"},
+                            "location": {"city": {"name": "Bangalore"}, "locality": {"name": "Whitefield"}},
+                        },
+                        {
+                            "listing_id": "hc-proj-2",
+                            "title": "Brigade Range Project",
+                            "listing_type": "buy",
+                            "price": {"min": 9000000, "max": 15000000, "currency": "INR"},
+                            "location": {"city": {"name": "Bangalore"}, "locality": {"name": "Whitefield"}},
+                        },
+                        {
+                            "listing_id": "hc-rent",
+                            "title": "2 BHK for Rent",
+                            "listing_type": "rent",
+                            "price": {"amount": 45000, "currency": "INR", "display": "₹45,000/mo"},
+                            "bedrooms": "2",
+                            "location": {"city": {"name": "Bangalore"}, "locality": {"name": "Whitefield"}},
+                        },
+                        {
+                            "listing_id": "hc-pg",
+                            "title": "PG Accommodation",
+                            "listing_type": "buy",
+                            "property_type": "PG / Co-living",
+                            "price": {"amount": 12000, "currency": "INR", "display": "₹12,000/mo"},
+                            "location": {"city": {"name": "Bangalore"}, "locality": {"name": "Whitefield"}},
+                        },
+                        {
+                            "listing_id": "hc-comm",
+                            "title": "Commercial Office",
+                            "listing_type": "buy",
+                            "property_type": "Commercial Office",
+                            "price": {"amount": 20000000, "currency": "INR", "display": "₹2 Cr"},
+                            "location": {"city": {"name": "Bangalore"}, "locality": {"name": "Whitefield"}},
+                        },
+                        {
+                            "listing_id": "hc-missing-purpose",
+                            "title": "Unlabelled Listing",
+                            "price": {"amount": 9000000, "currency": "INR", "display": "₹90 Lac"},
+                            "location": {"city": {"name": "Bangalore"}, "locality": {"name": "Whitefield"}},
+                        },
+                    ],
+                    "page": 1,
+                    "size": 25,
+                    "count": 9,
+                    "has_more": True,
+                    "total_count": 50,
+                },
+                "meta": {"rows_removed_by_guard": 2},
+            },
+        )
+
+    p = HousingComProvider(KEY, client=client(handler), require_credit_scope=False)
+    r = run(
+        p.search(
+            SearchCriteria(
+                location="Whitefield, Bangalore",
+                configuration="2 BHK",
+                min_budget=Decimal(10000000),
+                max_budget=Decimal(20000000),
+            )
+        )
+    )
+    assert seen["key"] == KEY and KEY not in seen["url"]
+    assert seen["accept"] == "application/json"
+    assert seen["url"].startswith("https://scrappa.co/api/housing-com/search?")
+    assert seen["params"] == {
+        "service": "buy",
+        "city": "Bengaluru",
+        "canonical": "/in/buy/bangalore/whitefield-gid/",
+        "bedrooms": "2",
+        "price_min": "10000000",
+        "price_max": "20000000",
+    }
+    assert r.excluded == {
+        EXCLUDED_PROJECT_RECORDS: 2,
+        EXCLUDED_WRONG_PURPOSE: 4,  # rent, pg, commercial, missing-purpose
+    }
+    assert r.upstream_total == 50 and r.upstream_next_page == 2
+    assert r.credits_used is None
+    by_id = {item.ref.external_id: item for item in r.listings}
+    # Provider returns all non-excluded records; budget filtering happens in service layer
+    assert set(by_id) == {"hc-1", "hc-2", "hc-3"}
+    assert by_id["hc-1"].ref.key == f"{HOUSING_SOURCE}:property:hc-1"
+    assert by_id["hc-1"].source_label == HOUSING_LABEL
+    assert by_id["hc-1"].price == Decimal(12500000)
+    assert by_id["hc-1"].currency == "INR"
+    assert by_id["hc-1"].price_text == "₹1.25 Cr"
+    assert by_id["hc-1"].bedrooms == 2
+    assert by_id["hc-1"].bedrooms_min is None
+    assert by_id["hc-1"].area_text == "1,150 sq ft"
+    assert by_id["hc-1"].builtup_sqft == 1150.0
+    assert by_id["hc-1"].carpet_sqft is None  # built-up not mapped to carpet
+    assert by_id["hc-1"].bathrooms == 2
+    assert by_id["hc-1"].furnishing == "Unfurnished"
+    assert by_id["hc-1"].locality == "Whitefield"
+    assert by_id["hc-1"].city == "Bangalore"
+    assert by_id["hc-2"].bedrooms is None and by_id["hc-2"].bedrooms_min == 5
+    assert by_id["hc-2"].price == Decimal(32000000)
+    assert by_id["hc-2"].property_type_text == "villa"
+    assert KEY not in repr(p)
+
+
 # ------------------------------------------------------------------- shared
 
 def test_locality_match_uses_squashed_names_and_unknown_never_matches():
@@ -500,16 +682,17 @@ def test_locality_match_uses_squashed_names_and_unknown_never_matches():
 
 
 def test_registry_marks_documentation_verified_but_not_approved():
-    for key in ("magicbricks", "nobroker", "squareyards"):
+    for key in ("magicbricks", "nobroker", "squareyards", "housing"):
         spec = PROVIDER_SPECS[key]
         assert spec.adapter_verified and spec.compliance is ComplianceStatus.DOCUMENTATION_VERIFIED
-    assert not PROVIDER_SPECS["housing"].adapter_verified
+        assert spec.compliance is not ComplianceStatus.APPROVED_FOR_PRODUCTION
 
 
 def test_all_new_providers_are_off_by_default():
     assert not config.PROVIDER_MAGICBRICKS_ENABLED
     assert not config.PROVIDER_NOBROKER_ENABLED
     assert not config.PROVIDER_SQUAREYARDS_ENABLED
+    assert not config.PROVIDER_HOUSING_ENABLED
 
 
 def test_building_the_real_adapters_through_the_executor_factories(monkeypatch):
@@ -518,6 +701,7 @@ def test_building_the_real_adapters_through_the_executor_factories(monkeypatch):
     monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_NOBROKER_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_SQUAREYARDS_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_HOUSING_ENABLED", True)
     monkeypatch.setattr(config, "APISH_API_KEY", KEY)
     monkeypatch.setattr(config, "SCRAPPA_API_KEY", "")
     providers = build_providers({
@@ -525,11 +709,573 @@ def test_building_the_real_adapters_through_the_executor_factories(monkeypatch):
         "magicbricks": te._create_magicbricks_provider,
         "nobroker": te._create_nobroker_provider,
         "squareyards": te._create_squareyards_provider,
+        "housing": te._create_housing_provider,
     })
     assert isinstance(providers["magicbricks"], MagicbricksProvider)
     assert isinstance(providers["nobroker"], NoBrokerProvider)
     assert isinstance(providers["squareyards"], SquareYardsProvider)
+    assert isinstance(providers["housing"], HousingComProvider)
     assert KEY not in repr(providers["magicbricks"])
-    # No Scrappa key: it reports not configured instead of calling out.
+    # No Scrappa key: both Scrappa adapters report not configured instead of calling out.
     with pytest.raises(InventoryConfigError):
         run(providers["squareyards"].search(SearchCriteria(location="Mumbai")))
+    with pytest.raises(InventoryConfigError):
+        run(providers["housing"].search(SearchCriteria(location="Mumbai")))
+
+
+def test_squareyards_autocomplete_forwards_locality_id_and_excludes_non_locality_types():
+    from backend.services.inventory.portal_adapters import LocalityCache
+
+    requests_seen: list[tuple[str, dict, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests_seen.append((request.url.path, dict(request.url.params), dict(request.headers)))
+        if request.url.path.endswith("/autocomplete"):
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "data": {
+                        "items": [
+                            {"type": "project", "name": "Whitefield", "locality_id": 111, "city": "Bangalore"},
+                            {"type": "builder", "name": "Whitefield", "locality_id": 222, "city": "Bangalore"},
+                            {"type": "locality", "name": "Whitefield", "locality_id": 333, "city": "Mumbai"},  # city mismatch
+                            {"type": "locality", "name": "Whitefield", "locality_id": "bad", "city": "Bangalore"},  # invalid id
+                            {"type": "locality", "name": "Whitefield", "locality_id": True, "city": "Bangalore"},  # bool id
+                            {"type": "locality", "name": "H.S.R. Layout", "locality_id": 444, "city": "Bangalore"},
+                            {"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"},
+                        ]
+                    },
+                },
+            )
+        return httpx.Response(200, json=sy_body(dict(SY_ITEM, locality="Whitefield", city="Bangalore")))
+
+    cache = LocalityCache()
+    p = SquareYardsProvider(KEY, client=client(handler), locality_cache=cache, require_credit_scope=False)
+    r = run(
+        p.search(
+            SearchCriteria(
+                location="Whitefield, Bangalore",
+                configuration="2 BHK",
+                min_budget=Decimal(10000000),
+                max_budget=Decimal(20000000),
+                page=2,
+            )
+        )
+    )
+    assert len(r.listings) == 1
+    assert len(requests_seen) == 2
+    ac_path, ac_params, ac_headers = requests_seen[0]
+    assert ac_path == "/api/squareyards/v1/autocomplete"
+    assert ac_headers["x-api-key"] == KEY
+    assert ac_headers["accept"] == "application/json"
+    assert ac_params == {"q": "Whitefield", "city": "Bangalore", "category": "buy"}
+
+    search_path, search_params, _ = requests_seen[1]
+    assert search_path == "/api/squareyards/v1/search"
+    assert search_params["locality"] == "555"
+    assert "locality_id" not in search_params
+    assert search_params["city"] == "Bangalore"
+    assert search_params["category"] == "buy"
+    assert search_params["bedrooms"] == "2"
+    assert search_params["min_price"] == "10000000"
+    assert search_params["max_price"] == "20000000"
+    assert search_params["page"] == "2"
+
+
+def test_squareyards_autocomplete_normalized_match_cache_hit_isolation_and_ttl():
+    from backend.services.inventory.portal_adapters import LocalityCache
+
+    now = [1000.0]
+    ac_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal ac_calls
+        if request.url.path.endswith("/autocomplete"):
+            ac_calls += 1
+            q = request.url.params.get("q", "")
+            city = request.url.params.get("city", "")
+            if city == "Bangalore" and "hsr" in q.lower():
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "data": {
+                            "items": [
+                                {"type": "locality", "name": "H.S.R. Layout", "locality_id": 777, "city": "Bangalore"}
+                            ]
+                        },
+                    },
+                )
+            if city == "Pune":
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "data": {
+                            "items": [
+                                {"type": "locality", "name": "Kothrud", "locality_id": 888, "city": "Pune"}
+                            ]
+                        },
+                    },
+                )
+            return httpx.Response(200, json={"success": True, "data": {"items": []}})
+        loc = request.url.params.get("locality")
+        name = "HSR Layout" if loc == "777" else "Kothrud"
+        city = request.url.params.get("city", "Bangalore")
+        return httpx.Response(200, json=sy_body(dict(SY_ITEM, locality=name, city=city)))
+
+    cache = LocalityCache(positive_ttl_seconds=100.0, negative_ttl_seconds=10.0, clock=lambda: now[0])
+    p = SquareYardsProvider(KEY, client=client(handler), locality_cache=cache, require_credit_scope=False)
+
+    # First call resolves H.S.R. Layout -> 777
+    run(p.search(SearchCriteria(location="HSR Layout, Bangalore")))
+    assert ac_calls == 1
+    # Second call hits cache -> no autocomplete request
+    run(p.search(SearchCriteria(location="HSR Layout, Bangalore")))
+    assert ac_calls == 1
+    # Different city/locality does not collide -> triggers new autocomplete
+    run(p.search(SearchCriteria(location="Kothrud, Pune")))
+    assert ac_calls == 2
+    # After TTL expiry, re-fetches autocomplete
+    now[0] += 101.0
+    run(p.search(SearchCriteria(location="HSR Layout, Bangalore")))
+    assert ac_calls == 3
+
+
+@pytest.mark.parametrize(
+    "ac_response",
+    [
+        # Empty match
+        httpx.Response(200, json={"success": True, "data": {"items": []}}),
+        # Ambiguous conflicting exact matches
+        httpx.Response(
+            200,
+            json={
+                "success": True,
+                "data": {
+                    "items": [
+                        {"type": "locality", "name": "Whitefield", "locality_id": 10, "city": "Bangalore"},
+                        {"type": "locality", "name": "Whitefield", "locality_id": 11, "city": "Bangalore"},
+                    ]
+                },
+            },
+        ),
+        # Documented non-billable errors and 500
+        httpx.Response(404, json={"error": "not found"}),
+        httpx.Response(422, json={"error": "validation"}),
+        httpx.Response(503, json={"error": "unavailable"}),
+        httpx.Response(500, json={"error": "server"}),
+    ],
+)
+def test_squareyards_autocomplete_fallbacks_to_city_wide_search(ac_response):
+    from backend.services.inventory.portal_adapters import LocalityCache
+
+    seen_search_params: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/autocomplete"):
+            return ac_response
+        seen_search_params.append(dict(request.url.params))
+        return httpx.Response(200, json=sy_body(dict(SY_ITEM, locality="Whitefield", city="Bangalore")))
+
+    p = SquareYardsProvider(KEY, client=client(handler), locality_cache=LocalityCache(), require_credit_scope=False)
+    r = run(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+    assert len(r.listings) == 1
+    assert "locality" not in seen_search_params[0]
+    assert seen_search_params[0]["city"] == "Bangalore"
+
+
+def test_squareyards_autocomplete_timeout_and_concurrent_coalescing():
+    from backend.services.inventory.portal_adapters import LocalityCache
+
+    # 1) Timeout on autocomplete falls back safely to city-wide search
+    seen_search: list[dict] = []
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/autocomplete"):
+            raise httpx.ReadTimeout("slow autocomplete")
+        seen_search.append(dict(request.url.params))
+        return httpx.Response(200, json=sy_body(dict(SY_ITEM, locality="Whitefield", city="Bangalore")))
+
+    p_to = SquareYardsProvider(KEY, client=client(timeout_handler), locality_cache=LocalityCache(), require_credit_scope=False)
+    r_to = run(p_to.search(SearchCriteria(location="Whitefield, Bangalore")))
+    assert len(r_to.listings) == 1
+    assert "locality" not in seen_search[0]
+
+    # 2) Concurrent identical cache misses coalesce into 1 autocomplete call
+    ac_calls = 0
+
+    class _SlowAcTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal ac_calls
+            if request.url.path.endswith("/autocomplete"):
+                ac_calls += 1
+                await asyncio.sleep(0.02)
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "data": {
+                            "items": [
+                                {"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"}
+                            ]
+                        },
+                    },
+                )
+            assert request.url.params.get("locality") == "555"
+            return httpx.Response(200, json=sy_body(dict(SY_ITEM, locality="Whitefield", city="Bangalore")))
+
+    async def _concurrent():
+        p = SquareYardsProvider(
+            KEY,
+            client=httpx.AsyncClient(transport=_SlowAcTransport()),
+            locality_cache=LocalityCache(),
+            require_credit_scope=False,
+        )
+        return await asyncio.gather(
+            p.search(SearchCriteria(location="Whitefield, Bangalore")),
+            p.search(SearchCriteria(location="Whitefield, Bangalore")),
+        )
+
+    r1, r2 = run(_concurrent())
+    assert ac_calls == 1
+    assert len(r1.listings) == 1 and len(r2.listings) == 1
+
+
+def test_audit_singleflight_owner_cancellation_and_waiters():
+    from backend.services.inventory.portal_adapters import LocalityCache
+
+    async def _owner_cancelled_while_b_arrives():
+        ac_started = asyncio.Event()
+        release_ac = asyncio.Event()
+        ac_calls = 0
+
+        class _BlockingAcTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                nonlocal ac_calls
+                if request.url.path.endswith("/autocomplete"):
+                    ac_calls += 1
+                    ac_started.set()
+                    await release_ac.wait()
+                    return httpx.Response(
+                        200,
+                        json={
+                            "success": True,
+                            "data": {
+                                "items": [
+                                    {
+                                        "type": "locality",
+                                        "name": "Whitefield",
+                                        "locality_id": 555,
+                                        "city": "Bangalore",
+                                    }
+                                ]
+                            },
+                        },
+                    )
+                return httpx.Response(
+                    200, json=sy_body(dict(SY_ITEM, locality="Whitefield", city="Bangalore"))
+                )
+
+        cache = LocalityCache()
+        p = SquareYardsProvider(
+            KEY,
+            client=httpx.AsyncClient(transport=_BlockingAcTransport()),
+            locality_cache=cache,
+            require_credit_scope=False,
+        )
+        task_a = asyncio.create_task(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+        await ac_started.wait()
+        # Conversation B arrives while A's autocomplete is still blocked.
+        task_b = asyncio.create_task(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+        await asyncio.sleep(0)  # allow task_b to enter coalesce()
+        task_a.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task_a
+        release_ac.set()
+        res_b = await task_b
+        # Clean up any leftover inflight tasks before asserting.
+        pending = [t for t in cache._inflight.values() if not t.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        assert len(res_b.listings) == 1
+        assert ac_calls == 1  # Exposes defect: owner popped inflight while task was still running!
+
+    run(_owner_cancelled_while_b_arrives())
+
+
+def test_audit_singleflight_non_owner_cancellation_and_exception_recovery():
+    from backend.services.inventory.portal_adapters import LocalityCache
+
+    async def _non_owner_and_exception():
+        ac_started = asyncio.Event()
+        release_ac = asyncio.Event()
+        mode = "block_ok"
+        ac_calls = 0
+
+        class _Transport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                nonlocal ac_calls
+                if request.url.path.endswith("/autocomplete"):
+                    ac_calls += 1
+                    if mode == "block_ok":
+                        ac_started.set()
+                        await release_ac.wait()
+                        return httpx.Response(
+                            200,
+                            json={
+                                "success": True,
+                                "data": {
+                                    "items": [
+                                        {
+                                            "type": "locality",
+                                            "name": "Whitefield",
+                                            "locality_id": 555,
+                                            "city": "Bangalore",
+                                        }
+                                    ]
+                                },
+                            },
+                        )
+                    if mode == "boom":
+                        raise RuntimeError("unexpected transport boom")
+                    return httpx.Response(
+                        200,
+                        json={
+                            "success": True,
+                            "data": {
+                                "items": [
+                                    {
+                                        "type": "locality",
+                                        "name": "Indiranagar",
+                                        "locality_id": 666,
+                                        "city": "Bangalore",
+                                    }
+                                ]
+                            },
+                        },
+                    )
+                return httpx.Response(
+                    200, json=sy_body(dict(SY_ITEM, locality="Whitefield", city="Bangalore"))
+                )
+
+        cache = LocalityCache()
+        p = SquareYardsProvider(KEY, client=httpx.AsyncClient(transport=_Transport()), locality_cache=cache, require_credit_scope=False)
+        owner = asyncio.create_task(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+        await ac_started.wait()
+        waiter = asyncio.create_task(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release_ac.set()
+        res_owner = await owner
+        assert len(res_owner.listings) == 1
+        assert ac_calls == 1
+        assert cache._inflight == {}
+
+        # Exception in shared task cleans inflight and allows subsequent lookup.
+        mode = "boom"
+        with pytest.raises(RuntimeError):
+            await p.search(SearchCriteria(location="Indiranagar, Bangalore"))
+        assert cache._inflight == {}
+        mode = "ok"
+        res_after = await p.search(SearchCriteria(location="Indiranagar, Bangalore"))
+        assert res_after.sent_params.get("locality") == "666"
+
+    run(_non_owner_and_exception())
+
+
+@pytest.mark.parametrize(
+    "bad_body,expected_locality_param",
+    [
+        ({"success": True, "data": {"items": [{"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"}]}}, "555"),
+        ({"success": False, "data": {"items": [{"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"}]}}, None),
+        ({"data": {"items": [{"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"}]}}, None),
+        ({"success": None, "data": {"items": [{"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"}]}}, None),
+        ({"success": "true", "data": {"items": [{"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"}]}}, None),
+        ({"success": 1, "data": {"items": [{"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"}]}}, None),
+        ({"success": True}, None),
+        ({"success": True, "data": {}}, None),
+        ({"success": True, "data": {"items": None}}, None),
+        ({"success": True, "data": {"items": {"0": {}}}}, None),
+        ({"success": True, "data": {"items": [{"type": "locality", "name": "Whitefield", "locality_id": 555.0, "city": "Bangalore"}]}}, None),
+        ({"success": True, "data": {"items": [{"type": "locality", "name": "Whitefield", "locality_id": 0, "city": "Bangalore"}]}}, None),
+        ({"success": True, "data": {"items": [{"type": "locality", "name": "Whitefield", "locality_id": -5, "city": "Bangalore"}]}}, None),
+    ],
+)
+def test_audit_strict_autocomplete_envelope_requires_boolean_success_true(
+    bad_body, expected_locality_param
+):
+    from backend.services.inventory.portal_adapters import LocalityCache
+
+    seen_search_params: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/autocomplete"):
+            return httpx.Response(200, json=bad_body)
+        seen_search_params.append(dict(request.url.params))
+        return httpx.Response(200, json=sy_body(dict(SY_ITEM, locality="Whitefield", city="Bangalore")))
+
+    p = SquareYardsProvider(KEY, client=client(handler), locality_cache=LocalityCache(), require_credit_scope=False)
+    run(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+    assert seen_search_params[0].get("locality") == expected_locality_param
+
+
+def test_audit_malformed_json_not_negatively_cached_and_lru_eviction():
+    from backend.services.inventory.portal_adapters import LocalityCache
+
+    now = [100.0]
+    mode = ["malformed"]
+    ac_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal ac_calls
+        if request.url.path.endswith("/autocomplete"):
+            ac_calls += 1
+            if mode[0] == "malformed":
+                return httpx.Response(200, content=b"{bad json")
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "data": {
+                        "items": [
+                            {
+                                "type": "locality",
+                                "name": request.url.params["q"],
+                                "locality_id": 555 + ac_calls,
+                                "city": request.url.params["city"],
+                            }
+                        ]
+                    },
+                },
+            )
+        return httpx.Response(200, json=sy_body(dict(SY_ITEM, locality="Whitefield", city="Bangalore")))
+
+    cache = LocalityCache(positive_ttl_seconds=86400.0, negative_ttl_seconds=3600.0, max_entries=2, clock=lambda: now[0])
+    p = SquareYardsProvider(KEY, client=client(handler), locality_cache=cache, require_credit_scope=False)
+    r1 = run(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+    assert "locality" not in r1.sent_params
+    mode[0] = "ok"
+    r2 = run(p.search(SearchCriteria(location="Whitefield, Bangalore")))
+    assert r2.sent_params.get("locality") == str(555 + 2)  # malformed was NOT cached negatively
+
+    # LRU max_entries=2 eviction
+    run(p.search(SearchCriteria(location="Indiranagar, Bangalore")))
+    run(p.search(SearchCriteria(location="Koramangala, Bangalore")))
+    hit_wf, _ = cache.get(LocalityCache.make_key("Bangalore", "Whitefield", "buy"))
+    assert not hit_wf  # evicted!
+
+
+def test_audit_singleflight_all_waiters_cancelled_and_third_caller_and_close_safety():
+    from backend.services.inventory.portal_adapters import LocalityCache
+
+    async def _run():
+        # 1) All waiters cancelled cancels underlying task and cleans inflight.
+        ac_started = asyncio.Event()
+        ac_cancelled = False
+
+        class _WaitTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                nonlocal ac_cancelled
+                if request.url.path.endswith("/autocomplete"):
+                    ac_started.set()
+                    try:
+                        await asyncio.sleep(5.0)
+                    except asyncio.CancelledError:
+                        ac_cancelled = True
+                        raise
+                return httpx.Response(200, json=sy_body(dict(SY_ITEM, locality="Whitefield", city="Bangalore")))
+
+        cache1 = LocalityCache()
+        p1 = SquareYardsProvider(
+            KEY, client=httpx.AsyncClient(transport=_WaitTransport()),
+            locality_cache=cache1, require_credit_scope=False,
+        )
+        t1 = asyncio.create_task(p1.search(SearchCriteria(location="Whitefield, Bangalore")))
+        await ac_started.wait()
+        t1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t1
+        assert ac_cancelled is True
+        assert cache1._inflight == {}
+
+        # 2) Third caller arrives after owner cancellation while B is still waiting -> still 1 call.
+        ac2_started = asyncio.Event()
+        release2 = asyncio.Event()
+        ac2_calls = 0
+
+        class _ThirdTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                nonlocal ac2_calls
+                if request.url.path.endswith("/autocomplete"):
+                    ac2_calls += 1
+                    ac2_started.set()
+                    await release2.wait()
+                    return httpx.Response(
+                        200,
+                        json={
+                            "success": True,
+                            "data": {
+                                "items": [
+                                    {"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"}
+                                ]
+                            },
+                        },
+                    )
+                return httpx.Response(200, json=sy_body(dict(SY_ITEM, locality="Whitefield", city="Bangalore")))
+
+        cache2 = LocalityCache()
+        p2 = SquareYardsProvider(
+            KEY, client=httpx.AsyncClient(transport=_ThirdTransport()),
+            locality_cache=cache2, require_credit_scope=False,
+        )
+        ta = asyncio.create_task(p2.search(SearchCriteria(location="Whitefield, Bangalore")))
+        await ac2_started.wait()
+        tb = asyncio.create_task(p2.search(SearchCriteria(location="Whitefield, Bangalore")))
+        await asyncio.sleep(0)
+        ta.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await ta
+        tc = asyncio.create_task(p2.search(SearchCriteria(location="Whitefield, Bangalore")))
+        await asyncio.sleep(0)
+        release2.set()
+        rb, rc = await asyncio.gather(tb, tc)
+        assert ac2_calls == 1
+        assert rb.sent_params.get("locality") == "555"
+        assert rc.sent_params.get("locality") == "555"
+        assert cache2._inflight == {}
+
+    run(_run())
+
+
+def test_audit_default_require_credit_scope_blocks_unscoped_autocomplete_but_allows_cache():
+    from backend.services.inventory.portal_adapters import LocalityCache
+
+    ac_calls = 0
+    seen_search: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal ac_calls
+        if request.url.path.endswith("/autocomplete"):
+            ac_calls += 1
+            return httpx.Response(200, json={"success": True, "data": {"items": []}})
+        seen_search.append(dict(request.url.params))
+        return httpx.Response(200, json=sy_body(dict(SY_ITEM, locality="Whitefield", city="Bangalore")))
+
+    cache = LocalityCache()
+    # Default require_credit_scope=True (fail-closed!)
+    p_default = SquareYardsProvider(KEY, client=client(handler), locality_cache=cache)
+    assert p_default._require_credit_scope is True
+    r1 = run(p_default.search(SearchCriteria(location="Whitefield, Bangalore")))
+    assert ac_calls == 0
+    assert "locality" not in seen_search[0]
+    assert len(r1.listings) == 1
+
+    # Cache hit is still usable without an active credit scope
+    cache.put(LocalityCache.make_key("Bangalore", "Whitefield", "buy"), 555)
+    r2 = run(p_default.search(SearchCriteria(location="Whitefield, Bangalore")))
+    assert ac_calls == 0
+    assert r2.sent_params.get("locality") == "555"

@@ -46,14 +46,15 @@ class TestRegisterLead:
             "customer_name": "Priya Sharma",
             "phone": "+91-9876543210",
             "email": "priya@example.com",
+            "contact_storage_consent": True,
         }, conversation_id=conversation.conversation_id)
 
         assert "error" not in result
         assert result["tool"] == "register_lead"
         assert result["updated"] is False
         assert result["lead"]["customer_name"] == "Priya Sharma"
-        assert result["lead"]["phone"] == "+91-9876543210"
-        assert result["lead"]["email"] == "priya@example.com"
+        assert result["lead"]["phone_masked"].endswith("3210")
+        assert result["lead"]["email_masked"] == "p***@example.com"
         assert result["lead"]["pipeline_status"] == "New"
 
         # Verify the conversation is now linked.
@@ -63,20 +64,22 @@ class TestRegisterLead:
     def test_creates_lead_with_name_only(self, dbsession, conversation):
         result = execute_tool(dbsession, "register_lead", {
             "customer_name": "Rahul",
+            "contact_storage_consent": True,
         }, conversation_id=conversation.conversation_id)
 
         assert "error" not in result
         assert result["lead"]["customer_name"] == "Rahul"
-        assert result["lead"]["phone"] is None
-        assert result["lead"]["email"] is None
+        assert result["lead"]["phone_masked"] is None
+        assert result["lead"]["email_masked"] is None
 
     def test_creates_lead_with_phone_only(self, dbsession, conversation):
         result = execute_tool(dbsession, "register_lead", {
             "phone": "+91-1234567890",
+            "contact_storage_consent": True,
         }, conversation_id=conversation.conversation_id)
 
         assert "error" not in result
-        assert result["lead"]["phone"] == "+91-1234567890"
+        assert result["lead"]["phone_masked"].endswith("7890")
 
     def test_rejects_empty_contact(self, dbsession, conversation):
         result = execute_tool(dbsession, "register_lead", {},
@@ -96,6 +99,7 @@ class TestRegisterLead:
         result1 = execute_tool(dbsession, "register_lead", {
             "customer_name": "Priya",
             "phone": "+91-1111111111",
+            "contact_storage_consent": True,
         }, conversation_id=conversation.conversation_id)
 
         assert result1["updated"] is False
@@ -109,8 +113,8 @@ class TestRegisterLead:
         assert result2["updated"] is True
         assert result2["lead"]["lead_id"] == lead_id
         assert result2["lead"]["customer_name"] == "Priya"  # preserved
-        assert result2["lead"]["phone"] == "+91-1111111111"  # preserved
-        assert result2["lead"]["email"] == "priya@example.com"  # added
+        assert result2["lead"]["phone_masked"].endswith("1111")  # preserved
+        assert result2["lead"]["email_masked"] == "p***@example.com"  # added
 
     def test_copies_temp_requirements_to_lead(self, dbsession, conversation):
         # Set some requirements on the conversation first.
@@ -124,6 +128,7 @@ class TestRegisterLead:
 
         result = execute_tool(dbsession, "register_lead", {
             "customer_name": "Test User",
+            "contact_storage_consent": True,
         }, conversation_id=conversation.conversation_id)
 
         lead = dbsession.get(Lead, result["lead"]["lead_id"])
@@ -234,6 +239,7 @@ class TestFullCallbackFlow:
         lead_result = execute_tool(dbsession, "register_lead", {
             "customer_name": "Ananya Patel",
             "phone": "+91-8888888888",
+            "contact_storage_consent": True,
         }, conversation_id=conv_id)
 
         assert "error" not in lead_result
@@ -279,6 +285,7 @@ class TestFullCallbackFlow:
         execute_tool(dbsession, "register_lead", {
             "customer_name": "Test User",
             "phone": "+91-7777777777",
+            "contact_storage_consent": True,
         }, conversation_id=conv_id)
 
         # Attempt callback without consent.
@@ -298,6 +305,7 @@ class TestFullCallbackFlow:
         execute_tool(dbsession, "register_lead", {
             "customer_name": "Test User",
             "phone": "+91-6666666666",
+            "contact_storage_consent": True,
         }, conversation_id=conv_id)
 
         execute_tool(dbsession, "record_consent", {

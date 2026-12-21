@@ -85,9 +85,15 @@ class GroqRateLimitError(GroqProviderError):
 
     failure_kind = FailureKind.RATE_LIMITED
 
-    def __init__(self, message: str, retry_after: Optional[str] = None):
+    def __init__(
+        self,
+        message: str,
+        retry_after: Optional[str] = None,
+        limit_type: Optional[str] = None,
+    ):
         super().__init__(message)
         self.retry_after = retry_after
+        self.limit_type = limit_type
 
 class GroqQuotaExceededError(GroqRateLimitError):
     """Raised when the Groq plan or credit limit is used up (do not retry)."""
@@ -105,6 +111,13 @@ class GroqAPIError(GroqProviderError):
     def __init__(self, status_code: int, message: str):
         super().__init__(message)
         self.status_code = status_code
+
+
+class GroqPayloadTooLargeError(GroqAPIError):
+    """Raised when Groq rejects the request as too large (HTTP 413)."""
+
+    def __init__(self, message: str):
+        super().__init__(413, message)
 
 class GroqResponseError(GroqProviderError):
     """Raised when Groq returns an unexpected response structure."""
@@ -357,20 +370,43 @@ class GroqProvider(BaseLLMProvider):
             )
 
         if response.status_code == 429:
+            body_lower = (response.text or "").lower()
+            limit_type: Optional[str] = None
+            if (
+                "tokens per minute" in body_lower
+                or "(tpm)" in body_lower
+                or response.headers.get("x-ratelimit-remaining-tokens") == "0"
+            ):
+                limit_type = "tokens"
+            elif (
+                "requests per minute" in body_lower
+                or "(rpm)" in body_lower
+                or response.headers.get("x-ratelimit-remaining-requests") == "0"
+            ):
+                limit_type = "requests"
             raise GroqRateLimitError(
                 "Groq API rate limit exceeded",
                 retry_after=retry_after_seconds(response.headers, response.text),
+                limit_type=limit_type,
             )
 
         if response.is_error:
-            detail = ""
             if response.status_code == 413:
-                # "Request too large": the provider's own explanation names
-                # the model's per-request size limit. Bounded and plain text.
+                # "Request too large": log sanitized size metadata only.
+                payload_chars = len(json.dumps(payload, separators=(",", ":")))
+                logger.warning(
+                    "Groq API HTTP 413 Payload Too Large (messages=%d, payload_chars=%d, tools=%d)",
+                    len(messages),
+                    payload_chars,
+                    len(tools or []),
+                )
                 detail = f": {_provider_error_text(response)}"
+                raise GroqPayloadTooLargeError(
+                    f"Groq API returned HTTP 413{detail}",
+                )
             raise GroqAPIError(
                 response.status_code,
-                f"Groq API returned HTTP {response.status_code}{detail}",
+                f"Groq API returned HTTP {response.status_code}",
             )
 
         try:

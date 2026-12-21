@@ -67,3 +67,30 @@ class PropertyDetailResponse(PropertySearchItem):
     """Detail view – currently identical to the item schema, but kept for clarity."""
     pass
 
+
+_HISTORICAL_SOURCES = frozenset({"kaggle_house_price_india"})
+_SYNTHETIC_SOURCES = frozenset({"synthetic"})
+
+
+def classify_property_provenance(
+    source_name: Optional[str],
+) -> tuple[bool, Optional[str]]:
+    """Return (is_synthetic, price_note) from an authoritative source_name."""
+    norm = source_name.strip().lower() if isinstance(source_name, str) else ""
+    if norm in _SYNTHETIC_SOURCES:
+        return True, "demo data"
+    if norm in _HISTORICAL_SOURCES:
+        return False, "historical"
+    return False, None
+
+
+def orm_to_property_item(
+    prop: object,
+    *,
+    schema_cls: type[PropertySearchItem] = PropertySearchItem,
+) -> PropertySearchItem:
+    """Validate an ORM Property and populate derived provenance consistently."""
+    item = schema_cls.model_validate(prop)
+    is_synthetic, price_note = classify_property_provenance(item.source_name)
+    return item.model_copy(update={"is_synthetic": is_synthetic, "price_note": price_note})
+

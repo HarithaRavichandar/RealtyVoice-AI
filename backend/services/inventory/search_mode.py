@@ -93,7 +93,8 @@ def is_property_search_intent(text: str, *, prior_live_search: bool = False) -> 
 _MORE_RESULTS = re.compile(
     r"\b(?:show|see|give|get|load|fetch|bring)\b[^.?!]{0,20}\bmore\b"
     r"|\bmore\s+(?:results?|options?|listings?|properties|flats?|homes?|apartments?)\b"
-    r"|\bany\s+more\b|\bnext\s+page\b",
+    r"|\b(?:the\s+)?next\s+(?:page|results?|options?|listings?|properties|flats?|homes?|apartments?|ones)\b"
+    r"|\bany\s+(?:more|other)(?:\s+(?:results?|options?|listings?|properties|flats?|homes?|apartments?))?\b",
     re.IGNORECASE,
 )
 

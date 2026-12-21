@@ -56,3 +56,20 @@ def ensure_live_credit_ledger_table(engine: Engine) -> bool:
     LiveCreditEntry.__table__.create(bind=engine, checkfirst=True)
     logger.info("Created table live_credit_ledger")
     return True
+
+
+def ensure_live_property_interest_tables(engine: Engine) -> List[str]:
+    """Create lead_live_property_interests and callback_live_property_interests if absent."""
+    from backend.models.lead_live_property_interest import (
+        CallbackLivePropertyInterest,
+        LeadLivePropertyInterest,
+    )
+
+    existing = set(inspect(engine).get_table_names())
+    created: List[str] = []
+    for model in (LeadLivePropertyInterest, CallbackLivePropertyInterest):
+        if model.__tablename__ not in existing:
+            model.__table__.create(bind=engine, checkfirst=True)
+            created.append(model.__tablename__)
+            logger.info("Created table %s", model.__tablename__)
+    return created

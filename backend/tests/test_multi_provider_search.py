@@ -239,11 +239,8 @@ def test_only_99acres_is_enabled_by_default_and_others_are_stubs():
     assert enabled_keys() == ["99acres"]
     spec = PROVIDER_SPECS["99acres"]
     assert spec.adapter_verified and spec.compliance is ComplianceStatus.COMMERCIAL_PERMISSION_PENDING
-    # Housing.com has no adapter (its provider page was paused when checked).
-    assert not PROVIDER_SPECS["housing"].adapter_verified
-    assert PROVIDER_SPECS["housing"].compliance is ComplianceStatus.NOT_REVIEWED
-    # The other three have adapters built from documentation only.
-    for key in ("magicbricks", "nobroker", "squareyards"):
+    # The other four have adapters built from documentation only.
+    for key in ("magicbricks", "nobroker", "squareyards", "housing"):
         assert PROVIDER_SPECS[key].adapter_verified
         assert PROVIDER_SPECS[key].compliance is ComplianceStatus.DOCUMENTATION_VERIFIED
 
@@ -324,7 +321,8 @@ def two_portals(monkeypatch, chat):  # noqa: F811
     monkeypatch.setattr(config, "PROPERTY_SEARCH_MODE", "live")
     monkeypatch.setattr(config, "LIVE_CREDITS_PER_CONVERSATION", 5)
     monkeypatch.setattr(config, "LIVE_CACHE_TTL_SECONDS", 0)
-    monkeypatch.setattr(config, "PROVIDER_HOUSING_ENABLED", True)  # a stub
+    monkeypatch.setattr(config, "PROVIDER_HOUSING_ENABLED", True)
+    monkeypatch.setattr(config, "SCRAPPA_API_KEY", "")
     monkeypatch.setattr(tool_executor, "_live_configured", lambda: True)
     from backend.services.inventory.normalize import APISH_SOURCE, APISH_SOURCE_LABEL
 
@@ -493,6 +491,8 @@ def test_concurrent_credit_cap_in_memory_and_sql_ledger_with_failure():
     formatted = tool_executor.format_multi_outcome(out)
     assert formatted["credits"] == {
         "used_this_search": 2,
+        "confirmed_by_provider_this_search": 2,
+        "counted_without_confirmation_this_search": 0,
         "used_in_conversation": 2,
         "limit_per_conversation": 2,
         "remaining": 0,
@@ -607,6 +607,7 @@ def test_multi_provider_page_two_skips_exhausted_provider_only(monkeypatch, chat
     )
 
     monkeypatch.setattr(tool_executor, "_LIVE_CACHE", None)
+    monkeypatch.setattr(config, "PROPERTY_SEARCH_MODE", "live")
     monkeypatch.setattr(config, "PROVIDER_99ACRES_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_NOBROKER_ENABLED", True)
@@ -660,18 +661,27 @@ def test_multi_provider_page_two_skips_exhausted_provider_only(monkeypatch, chat
     )
     assert len(p99.calls) == 1 and len(pmb.calls) == 1 and len(nb_calls) == 1
 
-    chat.turn(
-        sid, "Show more results",
-        tool("search_live_properties", {"location": "Whitefield", "configuration": "2 BHK", "page": 2}),
-        say("Page 2 results."),
-    )
-    payload2 = chat.tool_payloads(key="multi_provider")[-1]
+    chat.turn(sid, "Show more results")
+    from backend.models import Conversation, Message as MessageModel
+    with chat.session_factory() as db:
+        conv = db.query(Conversation).filter_by(external_session_id=sid).one()
+        row = (
+            db.query(MessageModel.tool_result)
+            .filter(
+                MessageModel.conversation_id == conv.conversation_id,
+                MessageModel.tool_name == "search_live_properties",
+            )
+            .order_by(MessageModel.message_id.desc())
+            .first()
+        )
+        payload2 = row[0]
     by_key = {p["provider"]: p for p in payload2["providers"]}
-    assert by_key["nobroker"]["status"] == "ok"
+    # Providers that failed on page 1 must not silently advance to page 2 during continuation
+    assert by_key["nobroker"]["status"] == "page_one_not_retrieved"
     assert by_key["99acres"]["status"] == "ok"
     assert by_key["magicbricks"]["status"] == "no_more_pages"
     assert len(p99.calls) == 2
-    assert len(nb_calls) == 2
+    assert len(nb_calls) == 1
     assert len(pmb.calls) == 1  # exhausted on page 1 -> skipped on page 2
 
 
@@ -683,6 +693,7 @@ def test_multi_provider_preserves_per_listing_fetched_at_timestamps(monkeypatch,
     ts_b = datetime(2026, 12, 3, 15, 30, tzinfo=timezone.utc)
 
     monkeypatch.setattr(tool_executor, "_LIVE_CACHE", None)
+    monkeypatch.setattr(config, "PROPERTY_SEARCH_MODE", "live")
     monkeypatch.setattr(config, "PROVIDER_99ACRES_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_NOBROKER_ENABLED", False)
@@ -741,6 +752,7 @@ def test_end_to_end_multi_provider_with_httpx_mock_transport(monkeypatch, chat):
     from backend.services.inventory.portal_adapters import MagicbricksProvider, NoBrokerProvider
 
     monkeypatch.setattr(tool_executor, "_LIVE_CACHE", None)
+    monkeypatch.setattr(config, "PROPERTY_SEARCH_MODE", "live")
     monkeypatch.setattr(config, "PROVIDER_99ACRES_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", True)
     monkeypatch.setattr(config, "PROVIDER_NOBROKER_ENABLED", True)
@@ -987,3 +999,762 @@ def test_agent_turn_external_cancellation_restores_sql_credit_hold(monkeypatch):
         assert len(rows) == 1
         assert rows[0].credits_unconfirmed == 1
         assert rows[0].outcome == "failed"
+
+
+def test_scrappa_squareyards_and_housing_together_via_mock_transport(monkeypatch, chat):
+    from dataclasses import replace
+    import httpx
+    from backend.services.inventory.portal_adapters import HousingComProvider, SquareYardsProvider
+
+    monkeypatch.setattr(tool_executor, "_LIVE_CACHE", None)
+    monkeypatch.setattr(config, "PROPERTY_SEARCH_MODE", "live")
+    monkeypatch.setattr(config, "PROVIDER_99ACRES_ENABLED", False)
+    monkeypatch.setattr(config, "PROVIDER_MAGICBRICKS_ENABLED", False)
+    monkeypatch.setattr(config, "PROVIDER_NOBROKER_ENABLED", False)
+    monkeypatch.setattr(config, "PROVIDER_SQUAREYARDS_ENABLED", True)
+    monkeypatch.setattr(config, "PROVIDER_HOUSING_ENABLED", True)
+    monkeypatch.setattr(config, "SCRAPPA_API_KEY", "scrappa-test-key")
+    monkeypatch.setattr(config, "LIVE_CREDITS_PER_CONVERSATION", 5)
+    # Temporarily opt Housing.com into build_providers() for this offline orchestration test.
+    monkeypatch.setitem(
+        PROVIDER_SPECS,
+        "housing",
+        replace(PROVIDER_SPECS["housing"], adapter_verified=True),
+    )
+
+    seen_headers: list[tuple[str, str | None, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(
+            (request.url.host, request.headers.get("x-api-key"), request.headers.get("accept"))
+        )
+        if request.url.host == "api.sy.test":
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "fetched_at": "2026-12-05T10:00:00Z",
+                    "data": {
+                        "items": [
+                            {
+                                "id": "SY-1",
+                                "title": "Greenwood 2 BHK",
+                                "url": "https://www.squareyards.com/sy-1",
+                                "listing_type": "sale",
+                                "price": 10000000,
+                                "bedrooms": 2,
+                                "area": 1100,
+                                "area_unit": "sqft",
+                                "locality": "Whitefield",
+                                "city": "Bangalore",
+                            }
+                        ],
+                        "page": 1,
+                        "total": 1,
+                        "has_more": False,
+                    },
+                },
+            )
+        if request.url.host == "api.hc.test":
+            if request.url.path.endswith("/autocomplete"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "data": {
+                            "city": "Bangalore",
+                            "query": "Whitefield",
+                            "results": [
+                                {
+                                    "id": "loc-wf",
+                                    "name": "Whitefield, Bangalore",
+                                    "type": "locality",
+                                    "canonical": "/in/buy/bangalore/whitefield-gid/",
+                                    "usable_in_search": True,
+                                }
+                            ],
+                        },
+                        "meta": {"billable": True, "endpoint_family": "autocomplete"},
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "fetched_at": "2026-12-05T12:00:00Z",
+                    "data": {
+                        "city": "Bangalore",
+                        "service": "buy",
+                        "listings": [
+                            {
+                                "listing_id": "HC-1",
+                                "title": "Lakeview 2 BHK",
+                                "url": "https://housing.com/in/buy/resale/hc-1",
+                                "type": "resale",
+                                "price": {"amount": 11000000, "currency": "INR"},
+                                "bedrooms": 2,
+                                "area": {"built_up": 1150, "unit": "sq.ft"},
+                                "location": {
+                                    "city": {"name": "Bangalore"},
+                                    "locality": {"name": "Whitefield"},
+                                },
+                                "configurations": [{"property_type": "Apartment"}],
+                            }
+                        ],
+                        "page": 1,
+                        "total_count": 1,
+                        "has_more": False,
+                    },
+                },
+            )
+        return httpx.Response(404, json={"error": "not found"})
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        tool_executor,
+        "_create_squareyards_provider",
+        lambda: SquareYardsProvider(
+            "scrappa-test-key",
+            base_url="https://api.sy.test",
+            client=httpx.AsyncClient(transport=transport),
+        ),
+    )
+    monkeypatch.setattr(
+        tool_executor,
+        "_create_housing_provider",
+        lambda: HousingComProvider(
+            "scrappa-test-key",
+            base_url="https://api.hc.test",
+            client=httpx.AsyncClient(transport=transport),
+        ),
+    )
+
+    sid = chat.new_session()
+    r = chat.turn(
+        sid,
+        "Find 2 BHK in Whitefield, Bangalore",
+        tool("search_live_properties", {"location": "Whitefield, Bangalore", "configuration": "2 BHK"}),
+        say("Found listings on Square Yards and Housing.com."),
+    )
+    assert len(seen_headers) == 4  # sy /autocomplete + sy /search + hc /autocomplete + hc /search
+    assert all(key == "scrappa-test-key" and acc == "application/json" for _, key, acc in seen_headers)
+    payload = chat.tool_payloads(key="multi_provider")[0]
+    assert payload["total"] == 2 and payload["shown"] == 2
+    assert payload["credits"]["used_this_search"] == 4
+    assert payload["credits"]["remaining"] == 1
+    by_id = {c["listing_id"]: c for c in r["live_listings"]}
+    assert set(by_id) == {"SY-1", "HC-1"}
+    assert "Square Yards" in by_id["SY-1"]["source"]
+    assert "Housing.com" in by_id["HC-1"]["source"]
+    assert by_id["SY-1"]["fetched_at"] != by_id["HC-1"]["fetched_at"]
+
+
+def test_squareyards_autocomplete_credit_accounting_one_credit_fallback_and_cancellation():
+    import httpx
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from backend.database import Base
+    from backend.models.live_credit import LiveCreditEntry
+    from backend.services.inventory.portal_adapters import LocalityCache, SquareYardsProvider
+    from backend.services.inventory.service import InventorySearchService
+    from backend.services.inventory.sql_ledger import SqlCreditLedger
+
+    def make_sy_handler(*, ac_status=200, ac_credits=1, search_credits=None, ac_delay=0.0):
+        ac_calls = 0
+        search_params: list[dict] = []
+
+        class _Transport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                nonlocal ac_calls
+                if request.url.path.endswith("/autocomplete"):
+                    ac_calls += 1
+                    if ac_delay:
+                        await asyncio.sleep(ac_delay)
+                    if ac_status != 200:
+                        return httpx.Response(ac_status, json={"error": "err"})
+                    meta = {"credits_used": ac_credits} if ac_credits is not None else {}
+                    return httpx.Response(
+                        200,
+                        json={
+                            "success": True,
+                            "meta": meta,
+                            "data": {
+                                "items": [
+                                    {
+                                        "type": "locality",
+                                        "name": "Whitefield",
+                                        "locality_id": 555,
+                                        "city": "Bangalore",
+                                    }
+                                ]
+                            },
+                        },
+                    )
+                search_params.append(dict(request.url.params))
+                body = {
+                    "success": True,
+                    "data": {
+                        "items": [
+                            {
+                                "id": "SY-AC-1",
+                                "title": "Whitefield 2 BHK",
+                                "url": "https://www.squareyards.com/sy-ac-1",
+                                "listing_type": "sale",
+                                "price": 12000000,
+                                "bedrooms": 2,
+                                "area": 1150,
+                                "area_unit": "sqft",
+                                "locality": "Whitefield",
+                                "city": "Bangalore",
+                            }
+                        ],
+                        "page": 1,
+                        "total": 1,
+                        "has_more": False,
+                    },
+                    "meta": (
+                        {"credits_used": search_credits}
+                        if search_credits is not None
+                        else {"endpoint_family": "search", "billable": True}
+                    ),
+                }
+                return httpx.Response(200, json=body)
+
+        return _Transport(), lambda: (ac_calls, search_params)
+
+    # 1) Cache miss costs 2 credits (1 confirmed autocomplete + 1 unconfirmed search);
+    #    cache hit costs 1 credit.
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine)
+    with SessionLocal() as db:
+        transport, inspect_calls = make_sy_handler(ac_credits=1, search_credits=None)
+        cache = LocalityCache()
+        sy = SquareYardsProvider(
+            "scrappa-key",
+            client=httpx.AsyncClient(transport=transport),
+            locality_cache=cache,
+        )
+        svc = InventorySearchService(
+            {Inventory.LIVE: sy},
+            ledger=SqlCreditLedger(db),
+            policy=CreditPolicy(limit_per_conversation=5),
+        )
+        out1 = run(svc.search(Inventory.LIVE, "301", CRIT, request_id="r1"))
+        assert out1.credits_charged == 2
+        assert out1.credits_confirmed == 1
+        assert out1.credits_unconfirmed == 1
+        assert out1.credits_used_total == 2
+        ac_calls, sp = inspect_calls()
+        assert ac_calls == 1 and sp[0]["locality"] == "555"
+
+        # Second search hits locality cache -> only 1 search credit
+        out2 = run(svc.search(Inventory.LIVE, "301", CRIT, request_id="r2"))
+        assert out2.credits_charged == 1
+        assert out2.credits_used_total == 3
+        ac_calls, _ = inspect_calls()
+        assert ac_calls == 1
+
+    # 2) Only 1 credit remaining for uncached locality -> deterministic planner
+    #    skips Square Yards rather than falling back to city-wide search.
+    t_one, inspect_one = make_sy_handler(ac_credits=1, search_credits=1)
+    sy_one = SquareYardsProvider(
+        "scrappa-key",
+        client=httpx.AsyncClient(transport=t_one),
+        locality_cache=LocalityCache(),
+    )
+    mem_one = InMemoryCreditLedger()
+    out_one = run(
+        MultiProviderSearch(
+            {"squareyards": sy_one},
+            ledger=mem_one,
+            policy=CreditPolicy(limit_per_conversation=1),
+            usage=ProviderUsageTracker(),
+        ).search("conv-one-credit", CRIT, request_id="req-one")
+    )
+    ac_calls_one, sp_one = inspect_one()
+    assert ac_calls_one == 0
+    assert sp_one == []
+    assert out_one.outcomes["squareyards"].status == "credit_limit_reached"
+    assert out_one.credits_used_total == 0
+    assert len(out_one.listings) == 0
+
+    # 3) Non-billable 422 autocomplete -> 0 credits for autocomplete, 1 for search
+    t_422, inspect_422 = make_sy_handler(ac_status=422, search_credits=1)
+    sy_422 = SquareYardsProvider(
+        "scrappa-key",
+        client=httpx.AsyncClient(transport=t_422),
+        locality_cache=LocalityCache(),
+    )
+    mem_422 = InMemoryCreditLedger()
+    out_422 = run(
+        MultiProviderSearch(
+            {"squareyards": sy_422},
+            ledger=mem_422,
+            policy=CreditPolicy(limit_per_conversation=3),
+            usage=ProviderUsageTracker(),
+        ).search("conv-422", CRIT, request_id="req-422")
+    )
+    assert out_422.credits_used_total == 1
+    assert len(out_422.listings) == 1
+
+    # 4) Cancellation during autocomplete settles hold conservatively (unconfirmed=1)
+    with SessionLocal() as db:
+        t_cancel, _ = make_sy_handler(ac_delay=5.0)
+        sy_cancel = SquareYardsProvider(
+            "scrappa-key",
+            client=httpx.AsyncClient(transport=t_cancel),
+            locality_cache=LocalityCache(),
+        )
+
+        async def _cancel_during_ac():
+            mps = MultiProviderSearch(
+                {"squareyards": sy_cancel},
+                ledger=SqlCreditLedger(db),
+                policy=CreditPolicy(limit_per_conversation=5),
+                usage=ProviderUsageTracker(),
+            )
+            task = asyncio.create_task(mps.search("302", CRIT, request_id="req-ac-cancel"))
+            await asyncio.sleep(0.02)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        run(_cancel_during_ac())
+        rows = db.query(LiveCreditEntry).filter(LiveCreditEntry.conversation_id == 302).all()
+        assert len(rows) >= 1
+        assert all(r.outcome == "failed" for r in rows)
+        assert sum(r.credits_unconfirmed for r in rows) == 1
+
+
+def test_audit_cancellation_during_autocomplete_does_not_charge_unsent_search():
+    import httpx
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from backend.database import Base
+    from backend.models.live_credit import LiveCreditEntry
+    from backend.services.inventory.portal_adapters import LocalityCache, SquareYardsProvider
+    from backend.services.inventory.sql_ledger import SqlCreditLedger
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine)
+
+    ac_started = asyncio.Event()
+    search_calls = 0
+
+    class _SlowAcTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal search_calls
+            if request.url.path.endswith("/autocomplete"):
+                ac_started.set()
+                await asyncio.sleep(5.0)
+            search_calls += 1
+            return httpx.Response(200, json={"success": True, "data": {"items": []}})
+
+    with SessionLocal() as db:
+        sy = SquareYardsProvider(
+            "scrappa-key",
+            client=httpx.AsyncClient(transport=_SlowAcTransport()),
+            locality_cache=LocalityCache(),
+        )
+        ledger = SqlCreditLedger(db)
+
+        async def _run():
+            mps = MultiProviderSearch(
+                {"squareyards": sy},
+                ledger=ledger,
+                policy=CreditPolicy(limit_per_conversation=5),
+                usage=ProviderUsageTracker(),
+            )
+            task = asyncio.create_task(mps.search("401", CRIT, request_id="req-ac-only"))
+            await ac_started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        run(_run())
+        assert search_calls == 0
+        # /search was never dispatched, so ledger should hold 1 credit (for /autocomplete), not 2.
+        assert ledger.used("401") == 1
+
+
+def test_audit_non_reserving_in_memory_ledger_credit_cap_and_no_double_count():
+    import httpx
+    from backend.services.inventory.portal_adapters import LocalityCache, SquareYardsProvider
+    from backend.services.inventory.service import InventorySearchService
+
+    def _make_transport(ac_status=200, search_status=200, search_timeout=False):
+        counts = {"ac": 0, "search": 0}
+
+        class _T(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                if request.url.path.endswith("/autocomplete"):
+                    counts["ac"] += 1
+                    if ac_status != 200:
+                        return httpx.Response(ac_status, json={"error": "err"})
+                    return httpx.Response(
+                        200,
+                        json={
+                            "success": True,
+                            "meta": {"credits_used": 1},
+                            "data": {
+                                "items": [
+                                    {"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"}
+                                ]
+                            },
+                        },
+                    )
+                counts["search"] += 1
+                if search_timeout:
+                    raise httpx.ReadTimeout("timeout")
+                if search_status != 200:
+                    return httpx.Response(search_status, json={"error": "err"})
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "data": {
+                            "items": [
+                                {
+                                    "id": "SY-NR-1",
+                                    "title": "Whitefield 2 BHK",
+                                    "url": "https://www.squareyards.com/sy-nr-1",
+                                    "listing_type": "sale",
+                                    "price": 12000000,
+                                    "bedrooms": 2,
+                                    "area": 1150,
+                                    "area_unit": "sqft",
+                                    "locality": "Whitefield",
+                                    "city": "Bangalore",
+                                }
+                            ],
+                            "page": 1,
+                            "total": 1,
+                            "has_more": False,
+                        },
+                    },
+                )
+
+        return _T(), counts
+
+    # Issue A: Direct InventorySearchService + InMemoryCreditLedger with limit=1
+    t1, c1 = _make_transport()
+    mem1 = InMemoryCreditLedger()
+    svc1 = InventorySearchService(
+        {Inventory.LIVE: SquareYardsProvider("k", client=httpx.AsyncClient(transport=t1), locality_cache=LocalityCache())},
+        ledger=mem1,
+        policy=CreditPolicy(limit_per_conversation=1),
+    )
+    out1 = run(svc1.search(Inventory.LIVE, "nr-limit-1", CRIT, request_id="r1"))
+    # Expected: skip autocomplete when limit=1, run city-wide search only -> total used == 1
+    assert c1["ac"] == 0 and c1["search"] == 1
+    assert mem1.used("nr-limit-1") == 1
+    assert out1.credits_charged == 1
+
+    # Issue B: Verify no double-counting across failure combinations (limit=5)
+    for ac_st, sr_st, sr_to, expected_used in [
+        (200, 200, False, 2),  # ac(1) + search(1)
+        (200, 200, True, 2),   # ac(1) + search timeout(1)
+        (200, 500, False, 2),  # ac(1) + search 500(1)
+        (500, 500, False, 2),  # ac 500(1) + search 500(1)
+        (422, 500, False, 1),  # ac 422 non-billable(0) + search 500(1)
+    ]:
+        t, _ = _make_transport(ac_status=ac_st, search_status=sr_st, search_timeout=sr_to)
+        mem = InMemoryCreditLedger()
+        svc = InventorySearchService(
+            {Inventory.LIVE: SquareYardsProvider("k", client=httpx.AsyncClient(transport=t), locality_cache=LocalityCache())},
+            ledger=mem,
+            policy=CreditPolicy(limit_per_conversation=5),
+        )
+        run(svc.search(Inventory.LIVE, "nr-combo", CRIT, request_id="r-combo"))
+        assert mem.used("nr-combo") == expected_used
+
+
+def test_audit_cross_conversation_isolation_and_low_budget_skip():
+    import httpx
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from backend.database import Base
+    from backend.services.inventory.portal_adapters import LocalityCache, SquareYardsProvider
+    from backend.services.inventory.service import InventorySearchService
+    from backend.services.inventory.sql_ledger import SqlCreditLedger
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine)
+
+    ac_calls = 0
+
+    class _IsoTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal ac_calls
+            if request.url.path.endswith("/autocomplete"):
+                ac_calls += 1
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "meta": {"credits_used": 1},
+                        "data": {
+                            "items": [
+                                {"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"}
+                            ]
+                        },
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "data": {
+                        "items": [
+                            {
+                                "id": "SY-ISO-1",
+                                "title": "Whitefield 2 BHK",
+                                "url": "https://www.squareyards.com/sy-iso-1",
+                                "listing_type": "sale",
+                                "price": 12000000,
+                                "bedrooms": 2,
+                                "area": 1150,
+                                "area_unit": "sqft",
+                                "locality": "Whitefield",
+                                "city": "Bangalore",
+                            }
+                        ],
+                        "page": 1,
+                        "total": 1,
+                        "has_more": False,
+                    },
+                },
+            )
+
+    with SessionLocal() as db:
+        cache = LocalityCache()
+        sy = SquareYardsProvider(
+            "scrappa-key",
+            client=httpx.AsyncClient(transport=_IsoTransport()),
+            locality_cache=cache,
+        )
+        ledger = SqlCreditLedger(db)
+
+        # Low-budget conversation (limit=1) skips autocomplete and does NOT poison cache.
+        svc_low = InventorySearchService(
+            {Inventory.LIVE: sy}, ledger=ledger, policy=CreditPolicy(limit_per_conversation=1),
+        )
+        out_low = run(svc_low.search(Inventory.LIVE, "501", CRIT, request_id="r-low"))
+        assert ac_calls == 0
+        assert out_low.credits_charged == 1
+        assert "locality" not in out_low.result.sent_params
+
+        # High-budget conversation (limit=3) resolves locality normally!
+        svc_high = InventorySearchService(
+            {Inventory.LIVE: sy}, ledger=ledger, policy=CreditPolicy(limit_per_conversation=3),
+        )
+        out_high = run(svc_high.search(Inventory.LIVE, "502", CRIT, request_id="r-high"))
+        assert ac_calls == 1
+        assert out_high.credits_charged == 2
+        assert out_high.result.sent_params.get("locality") == "555"
+        assert ledger.used("501") == 1
+        assert ledger.used("502") == 2
+
+
+def test_audit_concurrent_low_and_high_budget_callers_both_orders():
+    import httpx
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from backend.database import Base
+    from backend.services.inventory.portal_adapters import LocalityCache, SquareYardsProvider
+    from backend.services.inventory.service import InventorySearchService
+    from backend.services.inventory.sql_ledger import SqlCreditLedger
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine)
+
+    for order in ("low_first", "high_first"):
+        ac_started = asyncio.Event()
+        release_ac = asyncio.Event()
+        ac_calls = 0
+
+        class _ConcTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                nonlocal ac_calls
+                if request.url.path.endswith("/autocomplete"):
+                    ac_calls += 1
+                    ac_started.set()
+                    await release_ac.wait()
+                    return httpx.Response(
+                        200,
+                        json={
+                            "success": True,
+                            "meta": {"credits_used": 1},
+                            "data": {
+                                "items": [
+                                    {"type": "locality", "name": "Whitefield", "locality_id": 555, "city": "Bangalore"}
+                                ]
+                            },
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "data": {
+                            "items": [
+                                {
+                                    "id": "SY-CONC-1",
+                                    "title": "Whitefield 2 BHK",
+                                    "url": "https://www.squareyards.com/sy-conc-1",
+                                    "listing_type": "sale",
+                                    "price": 12000000,
+                                    "bedrooms": 2,
+                                    "area": 1150,
+                                    "area_unit": "sqft",
+                                    "locality": "Whitefield",
+                                    "city": "Bangalore",
+                                }
+                            ],
+                            "page": 1,
+                            "total": 1,
+                            "has_more": False,
+                        },
+                    },
+                )
+
+        async def _run_order():
+            with SessionLocal() as db_low, SessionLocal() as db_high:
+                cache = LocalityCache()
+                sy = SquareYardsProvider(
+                    "scrappa-key",
+                    client=httpx.AsyncClient(transport=_ConcTransport()),
+                    locality_cache=cache,
+                )
+                svc_low = InventorySearchService(
+                    {Inventory.LIVE: sy}, ledger=SqlCreditLedger(db_low), policy=CreditPolicy(limit_per_conversation=1),
+                )
+                svc_high = InventorySearchService(
+                    {Inventory.LIVE: sy}, ledger=SqlCreditLedger(db_high), policy=CreditPolicy(limit_per_conversation=3),
+                )
+                if order == "low_first":
+                    t_low = asyncio.create_task(svc_low.search(Inventory.LIVE, "601", CRIT, request_id=f"r-l-{order}"))
+                    t_high = asyncio.create_task(svc_high.search(Inventory.LIVE, "602", CRIT, request_id=f"r-h-{order}"))
+                else:
+                    t_high = asyncio.create_task(svc_high.search(Inventory.LIVE, "602", CRIT, request_id=f"r-h-{order}"))
+                    await ac_started.wait()
+                    t_low = asyncio.create_task(svc_low.search(Inventory.LIVE, "601", CRIT, request_id=f"r-l-{order}"))
+                await ac_started.wait()
+                release_ac.set()
+                out_low, out_high = await asyncio.gather(t_low, t_high)
+                assert ac_calls == 1
+                assert out_low.credits_charged == 1
+                assert "locality" not in out_low.result.sent_params
+                assert out_high.credits_charged == 2
+                assert out_high.result.sent_params.get("locality") == "555"
+
+        run(_run_order())
+
+
+def test_format_multi_outcome_squareyards_unconfirmed_credit_transparency():
+    import httpx
+    from backend.services.inventory.portal_adapters import SquareYardsProvider
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "data": {
+                    "items": [
+                        {
+                            "id": "SY-U1",
+                            "title": "2 BHK in Whitefield",
+                            "url": "https://www.squareyards.com/sy-u1",
+                            "listing_type": "sale",
+                            "price": 12000000,
+                            "bedrooms": 2,
+                            "area": 1150,
+                            "area_unit": "sqft",
+                            "locality": "Whitefield",
+                            "city": "Bangalore",
+                        }
+                    ],
+                    "page": 1,
+                    "total": 1,
+                    "has_more": False,
+                },
+                "meta": {"endpoint_family": "search", "billable": True},
+            },
+        )
+
+    sy = SquareYardsProvider(
+        "scrappa-key",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    ledger = InMemoryCreditLedger()
+    out = run(
+        MultiProviderSearch(
+            {"squareyards": sy},
+            ledger=ledger,
+            policy=CreditPolicy(limit_per_conversation=3),
+            usage=ProviderUsageTracker(),
+        ).search("conv-sy-unconfirmed", SearchCriteria(location="Bangalore"), request_id="req-sy-u")
+    )
+    formatted = tool_executor.format_multi_outcome(out)
+    assert formatted["credits"] == {
+        "used_this_search": 1,
+        "confirmed_by_provider_this_search": 0,
+        "counted_without_confirmation_this_search": 1,
+        "used_in_conversation": 1,
+        "limit_per_conversation": 3,
+        "remaining": 2,
+    }
+
+
+def test_format_multi_outcome_mixed_provider_confirmed_and_unconfirmed_credits():
+    from backend.services.inventory.normalize import APISH_SOURCE, APISH_SOURCE_LABEL
+    from backend.services.inventory.portal_adapters import SQUAREYARDS_LABEL, SQUAREYARDS_SOURCE
+
+    p_confirmed = provider(
+        APISH_SOURCE,
+        APISH_SOURCE_LABEL,
+        outcome=ProviderResult(
+            source=APISH_SOURCE,
+            inventory=Inventory.LIVE,
+            listings=(listing(APISH_SOURCE, APISH_SOURCE_LABEL, "A1"),),
+            credits_used=1,
+        ),
+    )
+    p_unconfirmed = provider(
+        SQUAREYARDS_SOURCE,
+        SQUAREYARDS_LABEL,
+        outcome=ProviderResult(
+            source=SQUAREYARDS_SOURCE,
+            inventory=Inventory.LIVE,
+            listings=(listing(SQUAREYARDS_SOURCE, SQUAREYARDS_LABEL, "SY1", title="SY One"),),
+            credits_used=None,
+        ),
+    )
+    p_skipped = provider("other", "Other", [listing("other", "Other", "O1")])
+    ledger = InMemoryCreditLedger()
+    out = run(
+        MultiProviderSearch(
+            {"99acres": p_confirmed, "squareyards": p_unconfirmed, "magicbricks": p_skipped},
+            ledger=ledger,
+            policy=CreditPolicy(limit_per_conversation=4),
+            usage=ProviderUsageTracker(),
+        ).search(
+            "conv-mixed",
+            CRIT,
+            request_id="req-mixed",
+            skipped_providers={"magicbricks": "no_more_pages"},
+        )
+    )
+    formatted = tool_executor.format_multi_outcome(out)
+    assert formatted["credits"] == {
+        "used_this_search": 2,
+        "confirmed_by_provider_this_search": 1,
+        "counted_without_confirmation_this_search": 1,
+        "used_in_conversation": 2,
+        "limit_per_conversation": 4,
+        "remaining": 2,
+    }

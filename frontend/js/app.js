@@ -31,12 +31,64 @@ const welcomeSection = document.getElementById("welcome");
 
 const requirementsPanel = document.getElementById("requirements");
 const requirementsList = document.getElementById("requirements-list");
+const requirementsEmpty = document.getElementById("requirements-empty");
+const editReqBtn = document.getElementById("edit-req-btn");
 
 const propertiesPanel = document.getElementById("properties");
 const propertiesList = document.getElementById("properties-list");
+const propertiesEmpty = document.getElementById("properties-empty");
+const propertiesStatusEl = document.getElementById("properties-status");
+const propertiesBadgeEl = document.getElementById("properties-badge");
+const propertiesBatchHeader = document.getElementById("properties-batch-header");
+const providerCoverageEl = document.getElementById("provider-coverage");
+const compareBar = document.getElementById("compare-bar");
+const compareStatusEl = document.getElementById("compare-status");
+const compareSelectedBtn = document.getElementById("compare-selected-btn");
+const clearCompareBtn = document.getElementById("clear-compare-btn");
+const paginationControls = document.getElementById("pagination-controls");
+const showMoreBtn = document.getElementById("show-more-btn");
+const paginationStatusEl = document.getElementById("pagination-status");
+
+const newChatBtn = document.getElementById("new-chat-btn");
+const sessionBanner = document.getElementById("session-banner");
+const sessionBannerText = document.getElementById("session-banner-text");
+const sessionRetryBtn = document.getElementById("session-retry-btn");
+const tabPropertiesCount = document.getElementById("tab-properties-count");
+
+const savedInterestsCountEl = document.getElementById("saved-interests-count");
+const savedInterestsEmptyEl = document.getElementById("saved-interests-empty");
+const savedInterestsListEl = document.getElementById("saved-interests-list");
+const contactSummaryEl = document.getElementById("contact-summary");
+const contactFormEl = document.getElementById("contact-form");
+const contactNameInput = document.getElementById("contact-name");
+const contactPhoneInput = document.getElementById("contact-phone");
+const contactEmailInput = document.getElementById("contact-email");
+const contactPrefSelect = document.getElementById("contact-pref");
+const contactStorageConsentInput = document.getElementById("contact-storage-consent");
+const saveContactBtn = document.getElementById("save-contact-btn");
+const consentControlsEl = document.getElementById("consent-controls");
+const openGeneralCallbackBtn = document.getElementById("open-general-callback-btn");
+const callbackStatusCardEl = document.getElementById("callback-status-card");
+const callbackCancelConfirmEl = document.getElementById("callback-cancel-confirm");
+const cancelConfirmBodyEl = document.getElementById("cancel-confirm-body");
+const keepCallbackBtn = document.getElementById("keep-callback-btn");
+const confirmCancelCallbackBtn = document.getElementById("confirm-cancel-callback-btn");
+const callbackFormEl = document.getElementById("callback-form");
+const callbackFormModeEl = document.getElementById("callback-form-mode");
+const callbackInterestPickerEl = document.getElementById("callback-interest-picker");
+const callbackContactInput = document.getElementById("callback-contact");
+const callbackDateInput = document.getElementById("callback-date");
+const callbackTimeInput = document.getElementById("callback-time");
+const clearCallbackTimeBtn = document.getElementById("clear-callback-time-btn");
+const callbackReasonInput = document.getElementById("callback-reason");
+const submitCallbackBtn = document.getElementById("submit-callback-btn");
+const cancelCallbackFormBtn = document.getElementById("cancel-callback-form-btn");
+const callbackHistoryEl = document.getElementById("callback-history");
 
 const micBtn = document.getElementById("mic-btn");
 const voiceStatusEl = document.getElementById("voice-status");
+const voiceStatusTextEl = document.getElementById("voice-status-text");
+const voiceCancelBtn = document.getElementById("voice-cancel-btn");
 const playbackControls = document.getElementById("playback-controls");
 const playbackLabel = document.getElementById("playback-label");
 const pauseBtn = document.getElementById("pause-btn");
@@ -51,17 +103,93 @@ const SESSION_STORAGE_KEY = "session_id";
 // ==================================================
 
 let sessionId = null;
+let sessionGeneration = 0;
+let hasUserActivity = false;
 let busy = false;
+let activeBusyToken = 0;
+let consentButtonEntries = [];
+let interestButtonEntries = [];
+let callbackButtonEntries = [];
+let pendingCancelCallback = null;
+let appInitialized = false;
 
-// Voice state: "idle" | "listening" | "thinking" | "speaking"
+const AGENT_TIMEOUT_MS = 45000;
+const MAX_TTS_SEGMENTS = 12;
+
+function safeSessionGet(key) {
+    try {
+        return typeof sessionStorage !== "undefined" ? sessionStorage.getItem(key) : null;
+    } catch {
+        return null;
+    }
+}
+
+function safeSessionSet(key, val) {
+    try {
+        if (typeof sessionStorage !== "undefined") sessionStorage.setItem(key, val);
+    } catch {
+        // Ignore restricted storage
+    }
+}
+
+function safeSessionRemove(key) {
+    try {
+        if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(key);
+    } catch {
+        // Ignore restricted storage
+    }
+}
+let recommendationState = {
+    matchedProperties: [],
+    liveListings: [],
+    matchSummaries: {},
+    inventory: null,
+    batchNumber: 0,
+    isPrevious: false,
+    referenceable: true,
+    moreAvailable: null,
+    fromCache: false,
+    exploratory: false,
+    providerCoverage: null,
+    emptyMessage: null
+};
+const selectedCompareKeys = new Set();
+const MIN_COMPARE_ITEMS = 2;
+const MAX_COMPARE_ITEMS = 5;
+
+function emptyConversionState() {
+    return {
+        lead: { registered: false, customer_name: null, phone_masked: null, email_masked: null, contact_preference: null },
+        consents: { contact_storage: "not_set", callback_contact: "not_set", marketing_communications: "not_set" },
+        active_interests: [],
+        open_callback: null,
+        callback_history: []
+    };
+}
+let conversionState = emptyConversionState();
+let callbackFormContext = { mode: "request", associationMode: "preserve", preselected: [] };
+
+const READ_TIMEOUT_MS = 8000;
+
+// Unified voice state:
+// "idle" | "requesting_microphone" | "listening" | "transcribing" | "processing" | "synthesizing" | "speaking"
 let voiceState = "idle";
+let voiceOpToken = 0;
 let mediaRecorder = null;
+let activeStream = null;
 let audioChunks = [];
 let currentAudio = null;
+let activeAudioUrl = null;
+let discardCurrentRecording = false;
+let sttAbortController = null;
+let ttsAbortController = null;
+let handsFreeTimer = null;
 
-// Recording limits and timers.
-const MAX_RECORDING_SECONDS = 60;
+// Recording limits and timers (30s cap per utterance matches Sarvam REST limit).
+const MAX_RECORDING_SECONDS = 30;
 const MIN_RECORDING_SECONDS = 0.6;
+const STT_TIMEOUT_MS = 30000;
+const TTS_TIMEOUT_MS = 30000;
 let recordingTimer = null;
 let recordingStopTimeout = null;
 let recordingStartedAt = 0;
@@ -89,6 +217,10 @@ const inrFormatter = new Intl.NumberFormat("en-IN", {
 });
 
 function formatPrice(value) {
+    return formatMoney(value, "INR");
+}
+
+function formatMoney(value, currency = "INR") {
     if (value === null || value === undefined || value === "") {
         return null;
     }
@@ -99,7 +231,19 @@ function formatPrice(value) {
         return String(value);
     }
 
-    return inrFormatter.format(number);
+    const code = hasValue(currency) ? String(currency).trim().toUpperCase() : "INR";
+    if (code === "INR") {
+        return inrFormatter.format(number);
+    }
+    try {
+        return new Intl.NumberFormat("en-US", {
+            style: "currency",
+            currency: code,
+            maximumFractionDigits: 0
+        }).format(number);
+    } catch {
+        return `${code} ${number.toLocaleString("en-US")}`;
+    }
 }
 
 function hasValue(value) {
@@ -142,15 +286,89 @@ function setStatus(message, connected = false) {
     if (!statusEl) return;
 
     statusEl.textContent = message;
-    statusEl.style.color = connected ? "#4caf50" : "#f44336";
+    statusEl.classList.remove("status-connected", "status-disconnected");
+    statusEl.classList.add(connected ? "status-connected" : "status-disconnected");
 }
 
 function updateSendButton() {
-    if (!sendBtn || !msgInput) return;
+    if (sendBtn && msgInput) {
+        const hasText = msgInput.value.trim().length > 0;
+        sendBtn.disabled = busy || !sessionId || !hasText || voiceState === "listening";
+    }
+    if (newChatBtn) {
+        newChatBtn.disabled = busy;
+    }
+    if (showMoreBtn) {
+        const exhausted = recommendationState.moreAvailable === false;
+        showMoreBtn.disabled = busy || !sessionId || exhausted || voiceState === "listening";
+    }
+    if (compareSelectedBtn) {
+        compareSelectedBtn.disabled =
+            busy ||
+            !sessionId ||
+            !recommendationState.referenceable ||
+            selectedCompareKeys.size < MIN_COMPARE_ITEMS ||
+            voiceState === "listening";
+    }
+    if (clearCompareBtn) {
+        clearCompareBtn.disabled = busy || selectedCompareKeys.size === 0;
+    }
+    if (saveContactBtn) {
+        saveContactBtn.disabled = busy || !sessionId || voiceState === "listening";
+    }
+    if (submitCallbackBtn) {
+        submitCallbackBtn.disabled = busy || !sessionId || voiceState === "listening";
+    }
+    if (openGeneralCallbackBtn) {
+        openGeneralCallbackBtn.disabled = busy || !sessionId || voiceState === "listening";
+    }
+    const actionLocked = busy || !sessionId || voiceState === "listening";
+    consentButtonEntries.forEach(({ btn, ineligible }) => {
+        btn.disabled = actionLocked || ineligible;
+    });
+    interestButtonEntries.forEach(({ btn }) => {
+        btn.disabled = actionLocked;
+    });
+    callbackButtonEntries.forEach(({ btn }) => {
+        btn.disabled = actionLocked;
+    });
+    if (keepCallbackBtn) {
+        keepCallbackBtn.disabled = actionLocked;
+    }
+    if (confirmCancelCallbackBtn) {
+        confirmCancelCallbackBtn.disabled = actionLocked;
+    }
+    if (clearCallbackTimeBtn) {
+        clearCallbackTimeBtn.disabled = actionLocked;
+    }
+}
 
-    const hasText = msgInput.value.trim().length > 0;
+async function fetchWithTimeout(url, options = {}, timeoutMs = READ_TIMEOUT_MS) {
+    if (typeof AbortController === "undefined") {
+        return fetch(url, options);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+        clearTimeout(timer);
+    }
+}
 
-    sendBtn.disabled = busy || !sessionId || !hasText;
+function showSessionBanner(message) {
+    if (sessionBannerText) {
+        sessionBannerText.textContent = message;
+    }
+    if (sessionBanner) {
+        sessionBanner.hidden = false;
+    }
+}
+
+function hideSessionBanner() {
+    if (sessionBanner) {
+        sessionBanner.hidden = true;
+    }
 }
 
 function showChat() {
@@ -520,7 +738,7 @@ function autoResizeInput() {
 
 async function checkBackend() {
     try {
-        const response = await fetch("/health");
+        const response = await fetchWithTimeout("/health");
 
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
@@ -542,7 +760,7 @@ async function checkBackend() {
 // ==================================================
 
 async function createConversation() {
-    const response = await fetch("/api/conversations", {
+    const response = await fetchWithTimeout("/api/conversations", {
         method: "POST",
         headers: {
             "Content-Type": "application/json"
@@ -571,40 +789,227 @@ async function createConversation() {
     }
 
     sessionId = data.session_id;
+    hasUserActivity = false;
 
-    sessionStorage.setItem(SESSION_STORAGE_KEY, sessionId);
-
+    safeSessionSet(SESSION_STORAGE_KEY, sessionId);
+    hideSessionBanner();
     updateSendButton();
 
     return sessionId;
 }
 
+function clearContactFormInputs() {
+    if (contactNameInput) contactNameInput.value = "";
+    if (contactPhoneInput) contactPhoneInput.value = "";
+    if (contactEmailInput) contactEmailInput.value = "";
+    if (contactPrefSelect) contactPrefSelect.value = "";
+    if (contactStorageConsentInput) contactStorageConsentInput.checked = false;
+}
+
+function resetConversationUI() {
+    activeBusyToken += 1;
+    busy = false;
+    if (chatContainer) {
+        chatContainer.replaceChildren();
+        chatContainer.hidden = true;
+    }
+    if (welcomeSection) {
+        welcomeSection.hidden = false;
+        welcomeSection.classList.remove("hidden");
+    }
+    clearRequirements();
+    recommendationState = {
+        matchedProperties: [],
+        liveListings: [],
+        matchSummaries: {},
+        inventory: null,
+        batchNumber: 0,
+        isPrevious: false,
+        referenceable: true,
+        moreAvailable: null,
+        fromCache: false,
+        exploratory: false,
+        providerCoverage: null,
+        emptyMessage: null
+    };
+    selectedCompareKeys.clear();
+    clearProperties();
+    applyConversionState(emptyConversionState());
+    if (contactFormEl && typeof contactFormEl.reset === "function") {
+        contactFormEl.reset();
+    }
+    clearContactFormInputs();
+    if (callbackFormEl) {
+        callbackFormEl.hidden = true;
+        if (typeof callbackFormEl.reset === "function") callbackFormEl.reset();
+    }
+    clearCallbackFormInputs();
+    closeCancelCallbackConfirm();
+    if (submitCallbackBtn) {
+        submitCallbackBtn.textContent = "Submit Callback Request";
+        submitCallbackBtn.setAttribute("aria-label", "Submit Callback Request");
+    }
+    hasUserActivity = false;
+    hideSessionBanner();
+}
+
+async function restoreConversation(storedSession) {
+    const gen = sessionGeneration;
+    const [msgResp, stateResp] = await Promise.all([
+        fetchWithTimeout(`/api/conversations/${encodeURIComponent(storedSession)}/messages`),
+        fetchWithTimeout(`/api/conversations/${encodeURIComponent(storedSession)}/state`)
+    ]);
+
+    if (gen !== sessionGeneration) return false;
+
+    if (msgResp.status === 404 || stateResp.status === 404) {
+        return "not_found";
+    }
+
+    if (!msgResp.ok || !stateResp.ok) {
+        throw new Error(`Restore failed: HTTP ${!msgResp.ok ? msgResp.status : stateResp.status}`);
+    }
+
+    const messages = await msgResp.json();
+    const state = await stateResp.json();
+
+    if (gen !== sessionGeneration) return false;
+
+    sessionId = state.session_id || storedSession;
+    hideSessionBanner();
+
+    if (chatContainer) {
+        chatContainer.replaceChildren();
+    }
+
+    const visibleMessages = Array.isArray(messages)
+        ? messages.filter((m) => m && (m.role === "customer" || m.role === "assistant"))
+        : [];
+
+    if (visibleMessages.length > 0) {
+        visibleMessages.forEach((m) => {
+            renderMessage(m.content, m.role === "customer" ? "user" : "assistant");
+        });
+        hasUserActivity = true;
+    } else if (welcomeSection) {
+        welcomeSection.hidden = false;
+        welcomeSection.classList.remove("hidden");
+        if (chatContainer) chatContainer.hidden = true;
+        hasUserActivity = false;
+    }
+
+    renderRequirements(state.requirements);
+    applyConversionState(state.conversion_state || emptyConversionState());
+    applyRecommendationState(state);
+    setStatus("Connected", true);
+    updateSendButton();
+    return "restored";
+}
+
 async function initializeConversation() {
+    const gen = sessionGeneration;
     try {
-        const storedSession = sessionStorage.getItem(
-            SESSION_STORAGE_KEY
-        );
+        const storedSession = safeSessionGet(SESSION_STORAGE_KEY);
 
         if (storedSession && storedSession.trim()) {
-            sessionId = storedSession;
+            sessionId = storedSession.trim();
+            const outcome = await restoreConversation(sessionId);
+            if (gen !== sessionGeneration) return;
+            if (outcome === "not_found") {
+                safeSessionRemove(SESSION_STORAGE_KEY);
+                sessionId = null;
+                resetConversationUI();
+                await createConversation();
+            }
         } else {
+            resetConversationUI();
             await createConversation();
         }
 
         updateSendButton();
 
     } catch (error) {
-        console.error(
-            "Conversation initialization failed:",
-            error
-        );
+        if (gen !== sessionGeneration) return;
+        console.error("Conversation initialization failed:", error);
 
-        sessionId = null;
-
-        setStatus("Unable to start conversation", false);
+        if (sessionId) {
+            setStatus("Reconnect needed", false);
+            showSessionBanner("Could not restore your previous conversation. Your session is preserved — please retry.");
+        } else {
+            setStatus("Unable to start conversation", false);
+            showSessionBanner("Unable to start a conversation. Please retry.");
+        }
 
         updateSendButton();
     }
+}
+
+async function startNewConversation({ skipConfirm = false } = {}) {
+    if (busy) {
+        showToast("Please wait for the current response to finish.", "info");
+        return false;
+    }
+
+    if (
+        !skipConfirm &&
+        hasUserActivity &&
+        typeof window !== "undefined" &&
+        typeof window.confirm === "function"
+    ) {
+        const ok = window.confirm(
+            "Start a new conversation? This clears the current chat view (saved leads and callbacks remain preserved)."
+        );
+        if (!ok) return false;
+    }
+
+    cleanupVoiceResources();
+
+    const prevSessionId = sessionId;
+    const prevStorage = safeSessionGet(SESSION_STORAGE_KEY);
+
+    try {
+        const newSessionId = await createConversationWithCheck();
+        if (!newSessionId) return false;
+        sessionGeneration += 1;
+        resetConversationUI();
+        setStatus("Connected", true);
+        updateSendButton();
+        return true;
+    } catch (error) {
+        console.error("New conversation creation failed:", error);
+        sessionId = prevSessionId;
+        if (prevStorage) {
+            safeSessionSet(SESSION_STORAGE_KEY, prevStorage);
+        }
+        updateSendButton();
+        showToast("Could not start a new conversation. Your current session is preserved.", "error");
+        return false;
+    }
+}
+
+async function createConversationWithCheck() {
+    const response = await fetchWithTimeout("/api/conversations", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            channel: "browser_text"
+        })
+    });
+
+    if (!response.ok) {
+        throw new Error(`Conversation creation failed: HTTP ${response.status}`);
+    }
+
+    const data = await response.json();
+    if (!data || typeof data.session_id !== "string" || !data.session_id.trim()) {
+        throw new Error("Invalid conversation response: session_id missing");
+    }
+
+    sessionId = data.session_id;
+    safeSessionSet(SESSION_STORAGE_KEY, sessionId);
+    return sessionId;
 }
 
 // ==================================================
@@ -614,10 +1019,11 @@ async function initializeConversation() {
 function clearRequirements() {
     if (requirementsList) {
         requirementsList.replaceChildren();
+        requirementsList.hidden = true;
     }
 
-    if (requirementsPanel) {
-        requirementsPanel.hidden = true;
+    if (requirementsEmpty) {
+        requirementsEmpty.hidden = false;
     }
 }
 
@@ -628,84 +1034,73 @@ function renderRequirements(requirements) {
         !requirements ||
         typeof requirements !== "object" ||
         Array.isArray(requirements) ||
-        !requirementsList ||
-        !requirementsPanel
+        !requirementsList
     ) {
         return;
     }
 
-    const labels = {
-        location: "Preferred Location",
-        property_type: "Property Type",
-        configuration: "Configuration",
-        possession_before: "Possession Before",
-        availability: "Availability"
-    };
+    const fieldOrder = [
+        ["location", "Preferred Location"],
+        ["property_type", "Property Type"],
+        ["configuration", "Configuration"],
+        ["possession_before", "Possession Before"],
+        ["availability", "Availability"],
+        ["purchase_timeline", "Purchase Timeline"],
+        ["visit_readiness", "Visit Readiness"],
+        ["contact_preference", "Contact Preference"]
+    ];
 
     const entries = [];
 
-    // Combine available budget boundaries.
     const min = requirements.budget_min;
     const max = requirements.budget_max;
-
-    if (hasValue(min) || hasValue(max)) {
-        let budgetText;
-
-        if (hasValue(min) && hasValue(max)) {
-            budgetText =
-                `${formatPrice(min)} - ${formatPrice(max)}`;
-
-        } else if (hasValue(min)) {
-            budgetText = `From ${formatPrice(min)}`;
-
-        } else {
-            budgetText = `Up to ${formatPrice(max)}`;
-        }
-
-        entries.push(["Budget", budgetText]);
+    let budgetText = null;
+    if (hasValue(min) && hasValue(max)) {
+        budgetText = `${formatPrice(min)} - ${formatPrice(max)}`;
+    } else if (hasValue(min)) {
+        budgetText = `From ${formatPrice(min)}`;
+    } else if (hasValue(max)) {
+        budgetText = `Up to ${formatPrice(max)}`;
     }
+    entries.push(["Budget", budgetText]);
 
-    // Render remaining supported requirement fields.
-    Object.entries(labels).forEach(([key, label]) => {
+    let hasAnyValue = hasValue(budgetText);
+
+    fieldOrder.forEach(([key, label]) => {
         const value = requirements[key];
-
-        if (!hasValue(value)) return;
-
+        if (!hasValue(value)) {
+            entries.push([label, null]);
+            return;
+        }
+        hasAnyValue = true;
         const displayValue =
             key === "possession_before"
                 ? formatDate(value)
                 : Array.isArray(value)
                     ? value.join(", ")
                     : String(value);
-
         entries.push([label, displayValue]);
     });
 
-    if (entries.length === 0) {
+    if (!hasAnyValue) {
         return;
     }
 
     entries.forEach(([label, value]) => {
         const item = document.createElement("li");
-
-        const labelElement = createTextElement(
-            "strong",
-            "requirement-label",
-            `${label}: `
-        );
-
-        const valueElement = createTextElement(
-            "span",
-            "requirement-value",
-            value
-        );
+        const labelElement = createTextElement("strong", "requirement-label", label);
+        const valueElement = hasValue(value)
+            ? createTextElement("span", "requirement-value", value)
+            : createTextElement("span", "requirement-value requirement-missing", "Not specified");
 
         item.append(labelElement, valueElement);
-
         requirementsList.appendChild(item);
     });
 
-    requirementsPanel.hidden = false;
+    requirementsList.hidden = false;
+    if (requirementsEmpty) {
+        requirementsEmpty.hidden = true;
+    }
 }
 
 // ==================================================
@@ -830,12 +1225,208 @@ function createMatchSection(match) {
     return section;
 }
 
-function createPropertyCard(property, match) {
+function getCanonicalPropertyIdentity(item, inventory) {
+    if (!item || typeof item !== "object") return null;
+    if (inventory === "demo") {
+        const pid = Number(item.property_id);
+        if (!Number.isInteger(pid) || pid <= 0) return null;
+        return `demo:${pid}`;
+    }
+    if (inventory === "live") {
+        const src = hasValue(item.canonical_source)
+            ? String(item.canonical_source).trim()
+            : (hasValue(item.source) ? String(item.source).trim() : "");
+        const lid = hasValue(item.listing_id)
+            ? String(item.listing_id).trim()
+            : (hasValue(item.external_id) ? String(item.external_id).trim() : "");
+        if (!src || !lid) return null;
+        const kind = hasValue(item.listing_kind) ? String(item.listing_kind).trim().toLowerCase() : "property";
+        return `live:${src}:${kind}:${lid}`;
+    }
+    return null;
+}
+
+function formatLiveBedrooms(listing) {
+    if (typeof listing.bedrooms === "number" && Number.isFinite(listing.bedrooms)) {
+        return `${listing.bedrooms} BHK`;
+    }
+    if (typeof listing.bedrooms_min === "number" && Number.isFinite(listing.bedrooms_min)) {
+        return `${listing.bedrooms_min}+ BHK`;
+    }
+    if (hasValue(listing.property_type_text) && /\b1\s*rk\b/i.test(String(listing.property_type_text))) {
+        return "1 RK";
+    }
+    return null;
+}
+
+function formatLivePrice(listing) {
+    const currency = hasValue(listing.currency) ? String(listing.currency).trim().toUpperCase() : "INR";
+    const isRent = hasValue(listing.purpose) && String(listing.purpose).trim().toLowerCase() === "rent";
+    let priceStr = null;
+
+    if (hasValue(listing.price_text)) {
+        priceStr = String(listing.price_text).trim();
+    } else if (hasValue(listing.price) && hasValue(listing.price_max) && Number(listing.price) !== Number(listing.price_max)) {
+        priceStr = `${formatMoney(listing.price, currency)} - ${formatMoney(listing.price_max, currency)}`;
+    } else if (hasValue(listing.price)) {
+        priceStr = formatMoney(listing.price, currency);
+    } else if (hasValue(listing.price_max)) {
+        priceStr = `Up to ${formatMoney(listing.price_max, currency)}`;
+    }
+
+    if (!priceStr) {
+        return "Price unavailable";
+    }
+    if (isRent && !/\/\s*(?:mo|month)|per\s+month/i.test(priceStr)) {
+        priceStr = `${priceStr} / month`;
+    }
+    return priceStr;
+}
+
+function buildDetailsMessage(item, inventory, position) {
+    if (inventory === "demo") {
+        const pid = Number(item && item.property_id);
+        if (!Number.isInteger(pid) || pid <= 0) return null;
+        return `Show me the recorded details of property ID ${pid}. Do not search for new properties or change my preferences.`;
+    }
+    if (inventory === "live") {
+        const pos = Number(position);
+        if (!Number.isInteger(pos) || pos <= 0) return null;
+        return `Show me the details of property number ${pos}.`;
+    }
+    return null;
+}
+
+function buildComparisonMessage(selectedEntries, inventory) {
+    if (!Array.isArray(selectedEntries) || selectedEntries.length < MIN_COMPARE_ITEMS) {
+        return null;
+    }
+    if (inventory === "demo") {
+        const ids = selectedEntries.map((e) => Number(e.item.property_id)).filter((n) => Number.isInteger(n) && n > 0);
+        if (ids.length < MIN_COMPARE_ITEMS) return null;
+        if (ids.length === 2) {
+            return `Compare property ID ${ids[0]} and property ID ${ids[1]}.`;
+        }
+        return `Compare property IDs ${ids.join(", ")}.`;
+    }
+    if (inventory === "live") {
+        const positions = selectedEntries.map((e) => Number(e.position)).filter((n) => Number.isInteger(n) && n > 0);
+        if (positions.length < MIN_COMPARE_ITEMS) return null;
+        if (positions.length === 2) {
+            return `Compare properties ${positions[0]} and ${positions[1]}.`;
+        }
+        return `Compare properties ${positions.slice(0, -1).join(", ")} and ${positions[positions.length - 1]}.`;
+    }
+    return null;
+}
+
+function appendCardActions(card, item, inventory, position, options = {}) {
+    if (!options || !options.showActions) return;
+
+    const identity = getCanonicalPropertyIdentity(item, inventory);
+    const referenceable = options.referenceable !== false;
+    const canAct = Boolean(identity && referenceable);
+
+    const actions = document.createElement("div");
+    actions.className = "card-actions";
+
+    const detailsBtn = createTextElement("button", "card-btn", "View Details");
+    detailsBtn.type = "button";
+    detailsBtn.setAttribute("aria-label", `View details for property ${position || ""}`.trim());
+    detailsBtn.disabled = !canAct || busy;
+    detailsBtn.addEventListener("click", async () => {
+        if (busy || !canAct) return;
+        const msg = buildDetailsMessage(item, inventory, position);
+        if (!msg) return;
+        const res = await sendMessage(msg);
+        if (res) switchMobilePanel("chat");
+    });
+
+    const compareLabel = document.createElement("label");
+    compareLabel.className = "compare-checkbox-label";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = Boolean(identity && selectedCompareKeys.has(identity));
+    checkbox.disabled = !canAct || busy;
+    checkbox.setAttribute("aria-label", `Select property ${position || ""} for comparison`.trim());
+    if (checkbox.checked) {
+        card.classList.add("is-selected");
+    }
+    checkbox.addEventListener("change", () => {
+        toggleCompareSelection(identity, checkbox.checked, card, checkbox);
+    });
+    compareLabel.append(checkbox, document.createTextNode("Compare"));
+
+    actions.append(detailsBtn, compareLabel);
+
+    if (inventory === "live") {
+        const canonSrc = hasValue(item.canonical_source)
+            ? String(item.canonical_source).trim()
+            : "";
+        const kind = hasValue(item.listing_kind) ? String(item.listing_kind).trim() : "";
+        const extId = hasValue(item.listing_id) ? String(item.listing_id).trim() : "";
+        const hasTrustedIdentity = Boolean(canonSrc && kind && extId && referenceable);
+        const interested = hasTrustedIdentity && isLiveListingInterested(canonSrc, kind, extId);
+
+        const interestBtn = createTextElement(
+            "button",
+            interested ? "card-btn card-btn-primary" : "card-btn",
+            interested ? "Interest Saved (Withdraw)" : "I'm Interested"
+        );
+        interestBtn.type = "button";
+        interestBtn.disabled = !hasTrustedIdentity || busy;
+        interestBtn.setAttribute(
+            "aria-label",
+            `${interested ? "Withdraw interest in" : "Save interest in"} property ${position || ""}`.trim()
+        );
+        interestBtn.addEventListener("click", async () => {
+            if (busy || !hasTrustedIdentity) return;
+            await performCustomerAction({
+                action: interested ? "withdraw_interest" : "save_interest",
+                source: canonSrc,
+                listing_kind: kind,
+                external_id: extId,
+                position: interested ? undefined : position
+            });
+        });
+
+        const cbBtn = createTextElement("button", "card-btn", "Request Callback");
+        cbBtn.type = "button";
+        cbBtn.disabled = !hasTrustedIdentity || busy;
+        cbBtn.setAttribute("aria-label", `Request callback for property ${position || ""}`.trim());
+        cbBtn.addEventListener("click", async () => {
+            if (busy || !hasTrustedIdentity) return;
+            if (!interested) {
+                const saved = await performCustomerAction({
+                    action: "save_interest",
+                    source: canonSrc,
+                    listing_kind: kind,
+                    external_id: extId,
+                    position
+                });
+                if (!saved) return;
+            }
+            openCallbackForm({
+                mode: "request",
+                associationMode: "replace",
+                preselected: [{ source: canonSrc, listing_kind: kind, external_id: extId }]
+            });
+        });
+
+        actions.append(interestBtn, cbBtn);
+    }
+
+    card.appendChild(actions);
+}
+
+function createPropertyCard(property, match, position = null, options = {}) {
     const card = document.createElement("article");
 
     card.className = "property-card";
 
-    // Project name.
+    // Header row with title and optional batch position.
+    const headerRow = document.createElement("div");
+    headerRow.className = "card-header-row";
     const title = createTextElement(
         "h4",
         "property-title",
@@ -843,8 +1434,11 @@ function createPropertyCard(property, match) {
             ? property.project_name
             : "Property Listing"
     );
-
-    card.appendChild(title);
+    headerRow.appendChild(title);
+    if (Number.isInteger(position) && position > 0) {
+        headerRow.appendChild(createTextElement("span", "batch-position-pill", `#${position}`));
+    }
+    card.appendChild(headerRow);
 
     // Property data provenance.
     // A non-synthetic flag alone does not establish that a record
@@ -870,6 +1464,9 @@ function createPropertyCard(property, match) {
     card.appendChild(provenanceBadge);
 
     // Basic property information.
+    if (hasValue(property.property_id)) {
+        appendPropertyField(card, "Property ID", property.property_id);
+    }
     appendPropertyField(card, "Location", property.location);
     appendPropertyField(card, "Property Type", property.property_type);
     appendPropertyField(card, "Configuration", property.configuration);
@@ -882,6 +1479,8 @@ function createPropertyCard(property, match) {
     }
 
     // Additional details.
+    appendPropertyField(card, "Furnishing", property.furnishing);
+    appendPropertyField(card, "Area", property.area_text);
     appendPropertyField(
         card,
         "Possession Date",
@@ -930,6 +1529,8 @@ function createPropertyCard(property, match) {
         card.appendChild(matchSection);
     }
 
+    appendCardActions(card, property, "demo", position, options);
+
     return card;
 }
 
@@ -947,43 +1548,75 @@ function safeListingUrl(value) {
     }
 }
 
-function createLiveListingCard(listing) {
+function appendLiveAreas(card, listing) {
+    const fmt = (raw) => {
+        if (!hasValue(raw)) return "";
+        const compact = String(raw).trim().toLowerCase().replace(/[-\s.]/g, "");
+        return compact === "sqft" ? "sq ft" : String(raw).trim();
+    };
+    let hasTyped = false;
+    const typed = [
+        ["Carpet Area", listing.carpet_area, listing.carpet_area_unit, ""],
+        ["Built-up Area", listing.builtup_area, listing.builtup_area_unit, ""],
+        ["Super Built-up Area", listing.super_builtup_area, listing.super_builtup_area_unit, ""],
+        ["Covered Area", listing.covered_area, listing.covered_area_unit, " covered"],
+        ["Plot Area", listing.plot_area, listing.plot_area_unit, " plot"]
+    ];
+    typed.forEach(([label, val, unitRaw, suffix]) => {
+        if (hasValue(val) && hasValue(fmt(unitRaw))) {
+            appendPropertyField(card, label, `${val} ${fmt(unitRaw)}${suffix}`);
+            hasTyped = true;
+        }
+    });
+    if (!hasTyped) {
+        appendPropertyField(card, "Area", formatLiveArea(listing));
+    }
+}
+
+function createLiveListingCard(listing, position = null, options = {}) {
     const card = document.createElement("article");
 
     card.className = "property-card live-listing-card";
 
-    card.appendChild(
+    const headerRow = document.createElement("div");
+    headerRow.className = "card-header-row";
+    headerRow.appendChild(
         createTextElement(
             "h4",
             "property-title",
             hasValue(listing.title) ? listing.title : "Live Listing"
         )
     );
+    if (Number.isInteger(position) && position > 0) {
+        headerRow.appendChild(createTextElement("span", "batch-position-pill", `#${position}`));
+    }
+    card.appendChild(headerRow);
 
     // Live listings are a separate inventory from the demo records.
     card.appendChild(
         createTextElement(
             "span",
             "provenance-badge live-badge",
-            "Live listing — availability not confirmed"
+            listing.cached === true
+                ? "Live listing (cached) — availability not confirmed"
+                : "Live listing — availability not confirmed"
         )
     );
 
+    appendPropertyField(card, "Listing ID", listing.listing_id);
+    appendPropertyField(card, "Listing Kind", listing.listing_kind);
     appendPropertyField(
         card,
         "Location",
         [listing.locality, listing.city].filter(hasValue).join(", ")
     );
     appendPropertyField(card, "Type", listing.property_type_text);
-    appendPropertyField(card, "Bedrooms", listing.bedrooms);
-
-    const price = hasValue(listing.price_text)
-        ? listing.price_text
-        : formatPrice(listing.price);
-
-    appendPropertyField(card, "Price", price);
+    appendPropertyField(card, "Bedrooms", formatLiveBedrooms(listing));
+    appendPropertyField(card, "Price", formatLivePrice(listing));
+    appendPropertyField(card, "Currency", listing.currency);
+    appendPropertyField(card, "Purpose", listing.purpose);
     appendPropertyField(card, "Price note", listing.price_note);
-    appendPropertyField(card, "Area", formatLiveArea(listing));
+    appendLiveAreas(card, listing);
     appendPropertyField(card, "Status", listing.construction_status);
     appendPropertyField(card, "Furnishing", listing.furnishing);
     appendPropertyField(
@@ -1010,6 +1643,8 @@ function createLiveListingCard(listing) {
         link.rel = "noopener noreferrer";
         card.appendChild(link);
     }
+
+    appendCardActions(card, listing, "live", position, options);
 
     return card;
 }
@@ -1060,48 +1695,629 @@ function formatDateTime(value) {
 // 10. CALLBACK STATUS RENDERING
 // ==================================================
 
-function createCallbackCard(data) {
-    const card = document.createElement("div");
-    card.className = "callback-card";
+function isLiveListingInterested(source, kind, externalId) {
+    return (conversionState.active_interests || []).some(
+        (it) => it.source === source && it.listing_kind === kind && it.external_id === externalId && it.status === "interested"
+    );
+}
 
-    const intent = data.intent;
-    const nextAction = data.next_action || {};
-    const toolResults = data._tool_results || [];
+async function reconcileSessionState({ includeMessages = false } = {}) {
+    if (!sessionId) return { ok: false };
+    const gen = sessionGeneration;
+    try {
+        const requests = [
+            fetchWithTimeout(`/api/conversations/${encodeURIComponent(sessionId)}/state`)
+        ];
+        if (includeMessages) {
+            requests.push(fetchWithTimeout(`/api/conversations/${encodeURIComponent(sessionId)}/messages`));
+        }
+        const [resp, msgResp] = await Promise.all(requests);
+        if (gen !== sessionGeneration || !resp.ok) return { ok: false };
+        const state = await resp.json();
+        if (gen !== sessionGeneration) return { ok: false };
 
-    // Determine callback state from intent and next_action.
-    if (intent === "callback_request" && nextAction.action === "await_user") {
-        // Callback was successfully created.
-        card.classList.add("callback-success");
+        if (includeMessages && msgResp && msgResp.ok) {
+            const messages = await msgResp.json();
+            if (gen !== sessionGeneration) return { ok: false };
+            if (chatContainer && Array.isArray(messages)) {
+                chatContainer.replaceChildren();
+                messages
+                    .filter((m) => m && (m.role === "customer" || m.role === "assistant"))
+                    .forEach((m) => {
+                        renderMessage(m.content, m.role === "customer" ? "user" : "assistant");
+                    });
+            }
+        }
 
-        const icon = createTextElement("span", "callback-icon", "✅");
-        const heading = createTextElement("h4", "callback-heading", "Callback Scheduled");
-        const detail = createTextElement(
-            "p",
-            "callback-detail",
-            "Your callback request has been submitted. Our team will reach out to you at the preferred date and time."
-        );
+        if (state.requirements) {
+            renderRequirements(state.requirements);
+        }
+        if (state.conversion_state) {
+            applyConversionState(state.conversion_state);
+        }
+        if (state.search_outcome && state.search_outcome.status !== "no_search") {
+            applyRecommendationState(state);
+        } else if (recommendationState.inventory === "live" && recommendationState.liveListings.length > 0) {
+            renderProperties(
+                recommendationState.matchedProperties,
+                recommendationState.liveListings,
+                recommendationState.matchSummaries,
+                recommendationState
+            );
+        }
+        return { ok: true, state };
+    } catch {
+        return { ok: false };
+    }
+}
 
-        card.append(icon, heading, detail);
-        return card;
+function mapCustomerActionError(detail, status) {
+    if (typeof detail !== "string" || !detail.trim()) {
+        return `Action failed (HTTP ${status})`;
+    }
+    const trimmed = detail.trim();
+    const known = {
+        callback_consent_required: "Please grant Callback Contact permission before submitting a callback request.",
+        lead_required: "Please save your contact details first.",
+        contact_storage_consent_required: "Please grant contact storage permission before saving your contact details.",
+        invalid_contact_preference: "Please provide matching contact details for your selected contact preference."
+    };
+    if (known[trimmed]) {
+        return known[trimmed];
+    }
+    if (/^[a-z0-9_]{3,}$/.test(trimmed) || /traceback|exception|sql|stack|</i.test(trimmed)) {
+        return "Unable to complete that action right now. Please check your details and try again.";
+    }
+    return trimmed;
+}
+
+async function performCustomerAction(payload) {
+    if (!sessionId || busy) return null;
+    if (voiceState === "listening") {
+        showToast("Stop recording before performing this action.", "info");
+        return null;
     }
 
-    if (intent === "callback_request" && nextAction.action === "ask_clarification") {
-        // Callback flow in progress — needs more info or consent.
-        card.classList.add("callback-pending");
-
-        const icon = createTextElement("span", "callback-icon", "\u{1F4DE}");
-        const heading = createTextElement("h4", "callback-heading", "Callback Request");
-        const detail = createTextElement(
-            "p",
-            "callback-detail",
-            "Please provide the requested information to complete your callback request."
-        );
-
-        card.append(icon, heading, detail);
-        return card;
+    stopCurrentAudio();
+    if (voiceState === "speaking") {
+        setVoiceState("idle");
     }
 
-    // No callback-specific card needed.
+    const requestGen = sessionGeneration;
+    const myBusyToken = ++activeBusyToken;
+    busy = true;
+    updateSendButton();
+
+    const idemKey = payload.idempotency_key || `ui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    try {
+        const response = await fetch(`/api/conversations/${encodeURIComponent(sessionId)}/actions`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...payload, idempotency_key: idemKey })
+        });
+
+        if (requestGen !== sessionGeneration) return null;
+
+        if (!response.ok) {
+            const errBody = await response.json().catch(() => ({}));
+            const detail = mapCustomerActionError(errBody.detail, response.status);
+            if (response.status >= 500) {
+                const rec = await reconcileSessionState();
+                showToast(
+                    rec.ok
+                        ? `${detail} Reconciled with saved session state.`
+                        : `${detail} Could not verify saved state; please refresh before retrying.`,
+                    "error"
+                );
+                return null;
+            }
+            showToast(detail, "error");
+            return null;
+        }
+
+        const data = await response.json();
+        if (requestGen !== sessionGeneration) return null;
+
+        if (data.conversion_state) {
+            applyConversionState(data.conversion_state);
+        }
+        if (payload.action === "register_or_update_contact") {
+            clearContactFormInputs();
+            if (contactFormEl && typeof contactFormEl.reset === "function") {
+                contactFormEl.reset();
+            }
+        }
+        if (payload.action === "request_callback" || payload.action === "reschedule_callback") {
+            clearCallbackFormInputs();
+            closeCallbackForm();
+        }
+        if (payload.action === "cancel_callback") {
+            closeCancelCallbackConfirm();
+        }
+        if (hasValue(data.message)) {
+            renderMessage(data.message, "assistant");
+            hasUserActivity = true;
+        }
+        if (recommendationState.inventory === "live" && recommendationState.liveListings.length > 0) {
+            renderProperties(
+                recommendationState.matchedProperties,
+                recommendationState.liveListings,
+                recommendationState.matchSummaries,
+                recommendationState
+            );
+        }
+        return data;
+    } catch (error) {
+        if (requestGen !== sessionGeneration) return null;
+        console.error("Customer action failed:", error);
+        const rec = await reconcileSessionState();
+        showToast(
+            rec.ok
+                ? "Network issue occurred; reconciled with saved session state."
+                : "Action outcome is uncertain and saved state could not be verified. Please refresh before retrying.",
+            "error"
+        );
+        return null;
+    } finally {
+        if (myBusyToken === activeBusyToken) {
+            busy = false;
+            updateSendButton();
+        }
+    }
+}
+
+function applyConversionState(nextState) {
+    conversionState = nextState && typeof nextState === "object"
+        ? { ...emptyConversionState(), ...nextState }
+        : emptyConversionState();
+    renderSavedInterests(conversionState.active_interests || []);
+    renderContactSummary(conversionState.lead || {});
+    renderConsentControls(conversionState.consents || {});
+    renderCallbackSection(conversionState);
+    syncOpenCallbackFormState();
+    if (pendingCancelCallback) {
+        const currentCb = conversionState.open_callback;
+        if (!currentCb || currentCb.callback_id !== pendingCancelCallback.callbackId || pendingCancelCallback.sessionId !== sessionId) {
+            closeCancelCallbackConfirm();
+        }
+    }
+}
+
+function renderSavedInterests(interests) {
+    const list = Array.isArray(interests) ? interests : [];
+    if (savedInterestsCountEl) {
+        savedInterestsCountEl.textContent = String(list.length);
+    }
+    if (!savedInterestsListEl || !savedInterestsEmptyEl) return;
+    interestButtonEntries = [];
+    savedInterestsListEl.replaceChildren();
+    if (list.length === 0) {
+        savedInterestsListEl.hidden = true;
+        savedInterestsEmptyEl.hidden = false;
+        return;
+    }
+    savedInterestsEmptyEl.hidden = true;
+    savedInterestsListEl.hidden = false;
+
+    list.forEach((it) => {
+        const li = document.createElement("li");
+        li.className = "saved-interest-item";
+        li.appendChild(createTextElement("strong", "", it.title || "Live Listing"));
+        li.appendChild(createTextElement("span", "", `Provider: ${it.source_label || it.source}`));
+        const priceText = formatLivePrice(it);
+        li.appendChild(createTextElement("span", "", `Price: ${priceText}`));
+        if (hasValue(it.location)) li.appendChild(createTextElement("span", "", `Location: ${it.location}`));
+        if (hasValue(it.configuration)) li.appendChild(createTextElement("span", "", `Config: ${it.configuration}`));
+        if (hasValue(it.fetched_at)) li.appendChild(createTextElement("span", "", `Snapshot: ${formatDateTime(it.fetched_at)}`));
+        if (it.cached === true) li.appendChild(createTextElement("span", "", "Cached snapshot"));
+        li.appendChild(createTextElement("span", "", "Availability not confirmed"));
+
+        const btnRow = document.createElement("div");
+        btnRow.className = "conversion-form-actions";
+
+        const withdrawBtn = createTextElement("button", "card-btn", "Withdraw Interest");
+        withdrawBtn.type = "button";
+        withdrawBtn.disabled = busy;
+        withdrawBtn.addEventListener("click", () => {
+            performCustomerAction({
+                action: "withdraw_interest",
+                source: it.source,
+                listing_kind: it.listing_kind,
+                external_id: it.external_id
+            });
+        });
+
+        const cbBtn = createTextElement("button", "card-btn card-btn-primary", "Request Callback");
+        cbBtn.type = "button";
+        cbBtn.disabled = busy;
+        cbBtn.addEventListener("click", () => {
+            openCallbackForm({
+                mode: "request",
+                associationMode: "replace",
+                preselected: [{ source: it.source, listing_kind: it.listing_kind, external_id: it.external_id }]
+            });
+        });
+
+        btnRow.append(withdrawBtn, cbBtn);
+        interestButtonEntries.push({ btn: withdrawBtn }, { btn: cbBtn });
+        li.appendChild(btnRow);
+        savedInterestsListEl.appendChild(li);
+    });
+}
+
+function renderContactSummary(lead) {
+    if (!contactSummaryEl) return;
+    if (!lead || !lead.registered) {
+        contactSummaryEl.textContent = "No contact details saved yet.";
+        return;
+    }
+    const parts = [
+        lead.customer_name ? `Name: ${lead.customer_name}` : null,
+        lead.phone_masked ? `Phone: ${lead.phone_masked}` : null,
+        lead.email_masked ? `Email: ${lead.email_masked}` : null,
+        lead.contact_preference ? `Preferred: ${lead.contact_preference}` : null
+    ].filter(Boolean);
+    contactSummaryEl.textContent = parts.join(" · ") || "Contact registered";
+}
+
+function renderConsentControls(consents) {
+    if (!consentControlsEl) return;
+    consentButtonEntries = [];
+    consentControlsEl.replaceChildren();
+
+    const items = [
+        ["contact_storage", "Contact Storage", "Allow storing your name, phone, or email for this inquiry."],
+        ["callback_contact", "Callback Contact", "Allow our team to contact you for a requested callback."],
+        ["marketing_communications", "Marketing Updates", "Allow receiving optional property updates and offers."]
+    ];
+    const statusLabels = {
+        not_set: "Not yet granted",
+        granted: "Granted",
+        refused: "Refused",
+        revoked: "Revoked"
+    };
+
+    items.forEach(([type, label, desc]) => {
+        const st = (consents && consents[type]) || "not_set";
+        const box = document.createElement("div");
+        box.className = "consent-item";
+
+        const header = document.createElement("div");
+        header.className = "consent-item-header";
+        header.appendChild(createTextElement("strong", "", label));
+        const pill = createTextElement("span", `consent-status-pill is-${st}`, statusLabels[st] || st);
+        header.appendChild(pill);
+
+        box.append(header, createTextElement("p", "", desc));
+
+        const actions = document.createElement("div");
+        actions.className = "conversion-form-actions";
+
+        const grantIneligible = st === "granted";
+        const grantBtn = createTextElement("button", "card-btn card-btn-primary", grantIneligible ? "Granted" : "Grant");
+        grantBtn.type = "button";
+        grantBtn.disabled = busy || !sessionId || voiceState === "listening" || grantIneligible;
+        grantBtn.addEventListener("click", () => performCustomerAction({ action: "grant_consent", consent_type: type }));
+
+        const revokeIneligible = st === "refused" || st === "revoked";
+        const revokeBtn = createTextElement("button", "card-btn", st === "granted" ? "Withdraw" : "Refuse");
+        revokeBtn.type = "button";
+        revokeBtn.disabled = busy || !sessionId || voiceState === "listening" || revokeIneligible;
+        revokeBtn.addEventListener("click", () => performCustomerAction({ action: "revoke_consent", consent_type: type }));
+
+        consentButtonEntries.push(
+            { btn: grantBtn, ineligible: grantIneligible },
+            { btn: revokeBtn, ineligible: revokeIneligible }
+        );
+
+        actions.append(grantBtn, revokeBtn);
+        box.appendChild(actions);
+        consentControlsEl.appendChild(box);
+    });
+}
+
+function renderCallbackSection(convState) {
+    if (callbackStatusCardEl) {
+        callbackButtonEntries = [];
+        callbackStatusCardEl.replaceChildren();
+        const cb = convState && convState.open_callback;
+        if (!cb) {
+            callbackStatusCardEl.hidden = true;
+        } else {
+            callbackStatusCardEl.hidden = false;
+            callbackStatusCardEl.appendChild(
+                createTextElement("strong", "", `Callback Request (${cb.status})`)
+            );
+            callbackStatusCardEl.appendChild(
+                createTextElement("p", "", "Your preferred callback request has been recorded (not an externally confirmed call).")
+            );
+            callbackStatusCardEl.appendChild(
+                createTextElement("p", "", `Preferred slot: ${cb.preferred_date} at ${cb.preferred_time} IST (${cb.timezone})`)
+            );
+            callbackStatusCardEl.appendChild(
+                createTextElement("p", "", `Contact: ${cb.preferred_contact_masked}`)
+            );
+            const assoc = Array.isArray(cb.associated_interests) ? cb.associated_interests : [];
+            if (assoc.length > 0) {
+                callbackStatusCardEl.appendChild(
+                    createTextElement("p", "", `Properties: ${assoc.map((a) => a.title || a.external_id).join(", ")}`)
+                );
+            } else {
+                callbackStatusCardEl.appendChild(createTextElement("p", "", "Scope: General callback request"));
+            }
+
+            const btnRow = document.createElement("div");
+            btnRow.className = "conversion-form-actions";
+
+            const reschedBtn = createTextElement("button", "card-btn", "Reschedule");
+            reschedBtn.type = "button";
+            reschedBtn.disabled = busy;
+            reschedBtn.addEventListener("click", () => {
+                openCallbackForm({
+                    mode: "reschedule",
+                    associationMode: "preserve",
+                    preselected: assoc.map((a) => ({ source: a.source, listing_kind: a.listing_kind, external_id: a.external_id })),
+                    existing: cb
+                });
+            });
+
+            const cancelBtn = createTextElement("button", "card-btn", "Cancel Request");
+            cancelBtn.type = "button";
+            cancelBtn.disabled = busy;
+            cancelBtn.addEventListener("click", () => {
+                openCancelCallbackConfirm(cb);
+            });
+
+            btnRow.append(reschedBtn, cancelBtn);
+            callbackButtonEntries.push({ btn: reschedBtn }, { btn: cancelBtn });
+            callbackStatusCardEl.appendChild(btnRow);
+        }
+    }
+
+    if (callbackHistoryEl) {
+        callbackHistoryEl.replaceChildren();
+        const hist = (convState && Array.isArray(convState.callback_history)) ? convState.callback_history : [];
+        if (hist.length === 0) {
+            callbackHistoryEl.hidden = true;
+        } else {
+            callbackHistoryEl.hidden = false;
+            const det = document.createElement("details");
+            det.appendChild(createTextElement("summary", "", `Past Callback Requests (${hist.length})`));
+            hist.forEach((h) => {
+                const entry = document.createElement("div");
+                entry.className = "callback-history-entry";
+                const tz = h.timezone || "Asia/Kolkata";
+                entry.appendChild(
+                    createTextElement("p", "", `${h.preferred_date || "Date N/A"} ${h.preferred_time || "Time N/A"} IST (${tz}) — ${h.status || "Unknown"}`)
+                );
+                if (hasValue(h.preferred_contact_masked)) {
+                    entry.appendChild(createTextElement("p", "", `Contact: ${h.preferred_contact_masked}`));
+                }
+                const assoc = Array.isArray(h.associated_interests) ? h.associated_interests : [];
+                entry.appendChild(
+                    createTextElement(
+                        "p",
+                        "",
+                        assoc.length > 0
+                            ? `Properties: ${assoc.map((a) => a.title || a.external_id).join(", ")}`
+                            : "Scope: General callback request"
+                    )
+                );
+                if (hasValue(h.reason)) {
+                    entry.appendChild(createTextElement("p", "", `Reason: ${maskEmbeddedContact(h.reason)}`));
+                }
+                det.appendChild(entry);
+            });
+            callbackHistoryEl.appendChild(det);
+        }
+    }
+}
+
+function maskEmbeddedContact(text) {
+    if (typeof text !== "string") return "";
+    return text
+        .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email masked]")
+        .replace(/(?:\+?\d[\d\s\-]{7,}\d)/g, "[number masked]");
+}
+
+function clearCallbackFormInputs() {
+    if (callbackContactInput) callbackContactInput.value = "";
+    if (callbackDateInput) callbackDateInput.value = "";
+    if (callbackTimeInput) callbackTimeInput.value = "";
+    if (callbackReasonInput) callbackReasonInput.value = "";
+}
+
+function closeCallbackForm() {
+    if (callbackFormEl) callbackFormEl.hidden = true;
+    callbackFormContext = { mode: "request", associationMode: "preserve", preselected: [] };
+    if (submitCallbackBtn) {
+        submitCallbackBtn.textContent = "Submit Callback Request";
+        submitCallbackBtn.setAttribute("aria-label", "Submit Callback Request");
+    }
+}
+
+function openCancelCallbackConfirm(cb) {
+    if (!cb || !callbackCancelConfirmEl) return;
+    pendingCancelCallback = { sessionId, callbackId: cb.callback_id };
+    if (cancelConfirmBodyEl) {
+        cancelConfirmBodyEl.textContent =
+            `Your callback request for ${cb.preferred_date} at ${cb.preferred_time} IST will be cancelled. ` +
+            "Your contact permissions will remain unchanged.";
+    }
+    callbackCancelConfirmEl.hidden = false;
+    if (keepCallbackBtn && typeof keepCallbackBtn.focus === "function") {
+        keepCallbackBtn.focus();
+    }
+}
+
+function closeCancelCallbackConfirm() {
+    pendingCancelCallback = null;
+    if (callbackCancelConfirmEl) {
+        callbackCancelConfirmEl.hidden = true;
+    }
+}
+
+function syncOpenCallbackFormState() {
+    if (!callbackFormEl || callbackFormEl.hidden) return;
+    if (callbackFormContext.mode === "reschedule" && (!conversionState || !conversionState.open_callback)) {
+        clearCallbackFormInputs();
+        closeCallbackForm();
+        return;
+    }
+    if (callbackFormModeEl) {
+        const consentOk = conversionState.consents && conversionState.consents.callback_contact === "granted";
+        const leadOk = conversionState.lead && conversionState.lead.registered;
+        const warn = !leadOk
+            ? "Save contact details and grant Callback Contact consent before submitting."
+            : (!consentOk ? "Grant Callback Contact consent above before submitting." : "Times are in IST (Asia/Kolkata).");
+        callbackFormModeEl.textContent = `${callbackFormContext.mode === "reschedule" ? "Reschedule Callback" : "New Callback Request"} — ${warn}`;
+    }
+    if (submitCallbackBtn) {
+        const label = callbackFormContext.mode === "reschedule" ? "Confirm Reschedule" : "Submit Callback Request";
+        submitCallbackBtn.textContent = label;
+        submitCallbackBtn.setAttribute("aria-label", label);
+    }
+}
+
+function openCallbackForm({ mode = "request", associationMode = "preserve", preselected = [], existing = null } = {}) {
+    if (!callbackFormEl) return;
+    callbackFormContext = { mode, associationMode, preselected };
+    if (mode !== "reschedule") {
+        clearCallbackFormInputs();
+    }
+    callbackFormEl.hidden = false;
+    syncOpenCallbackFormState();
+    if (callbackInterestPickerEl) {
+        callbackInterestPickerEl.replaceChildren();
+        const active = conversionState.active_interests || [];
+        if (active.length > 0 && associationMode !== "general") {
+            callbackInterestPickerEl.hidden = false;
+            callbackInterestPickerEl.appendChild(createTextElement("strong", "", "Associate saved properties (optional):"));
+            const preKeys = new Set(preselected.map((p) => `${p.source}:${p.listing_kind}:${p.external_id}`));
+            active.forEach((it) => {
+                const lbl = document.createElement("label");
+                lbl.className = "compare-checkbox-label";
+                const cb = document.createElement("input");
+                cb.type = "checkbox";
+                cb.setAttribute("data-interest-key", `${it.source}|${it.listing_kind}|${it.external_id}`);
+                cb.checked = preKeys.has(`${it.source}:${it.listing_kind}:${it.external_id}`);
+                lbl.append(cb, document.createTextNode(it.title || it.external_id));
+                callbackInterestPickerEl.appendChild(lbl);
+            });
+        } else {
+            callbackInterestPickerEl.hidden = true;
+        }
+    }
+    if (existing) {
+        if (callbackContactInput) callbackContactInput.value = "";
+        if (callbackDateInput) callbackDateInput.value = existing.preferred_date || "";
+        if (callbackTimeInput) callbackTimeInput.value = existing.preferred_time || "";
+        if (callbackReasonInput) callbackReasonInput.value = existing.reason || "";
+    }
+    switchMobilePanel("requirements");
+}
+
+function submitContactForm(event) {
+    if (event && typeof event.preventDefault === "function") event.preventDefault();
+    const name = contactNameInput ? contactNameInput.value.trim() : "";
+    const phone = contactPhoneInput ? contactPhoneInput.value.trim() : "";
+    const email = contactEmailInput ? contactEmailInput.value.trim() : "";
+    const pref = contactPrefSelect ? contactPrefSelect.value.trim() : "";
+    if (!name && !phone && !email) {
+        showToast("Please enter at least your name, phone number, or email address.", "error");
+        return null;
+    }
+
+    const existingLead = conversionState && conversionState.lead ? conversionState.lead : null;
+    const hasPhone = Boolean(phone || (existingLead && existingLead.phone_masked));
+    const hasEmail = Boolean(email || (existingLead && existingLead.email_masked));
+    const prefLower = pref.toLowerCase();
+    if ((prefLower === "phone" || prefLower === "phone_call" || prefLower === "whatsapp" || prefLower === "sms") && !hasPhone) {
+        showToast("Please provide a valid phone number for your selected contact method.", "error");
+        return null;
+    }
+    if (prefLower === "email" && !hasEmail) {
+        showToast("Please provide a valid email address for your selected contact method.", "error");
+        return null;
+    }
+
+    const storageGranted = Boolean(
+        conversionState && conversionState.consents && conversionState.consents.contact_storage === "granted"
+    );
+    const storageChecked = Boolean(contactStorageConsentInput && contactStorageConsentInput.checked);
+    if (!storageGranted && !storageChecked) {
+        showToast("Please grant contact storage permission before saving your contact details.", "error");
+        return null;
+    }
+
+    return performCustomerAction({
+        action: "register_or_update_contact",
+        customer_name: name || null,
+        phone: phone || null,
+        email: email || null,
+        contact_preference: pref || null,
+        contact_storage_consent: storageChecked ? true : null
+    });
+}
+
+function submitCallbackForm(event) {
+    if (event && typeof event.preventDefault === "function") event.preventDefault();
+    const consentOk = Boolean(
+        conversionState && conversionState.consents && conversionState.consents.callback_contact === "granted"
+    );
+    if (!consentOk) {
+        showToast("Please grant Callback Contact permission before submitting a callback request.", "error");
+        return null;
+    }
+    const preferredContact = callbackContactInput ? callbackContactInput.value.trim() : "";
+    const preferredDate = callbackDateInput ? callbackDateInput.value.trim() : "";
+    const preferredTime = callbackTimeInput ? callbackTimeInput.value.trim() : "";
+    const reason = callbackReasonInput ? callbackReasonInput.value.trim() : "";
+    if (!preferredContact || !preferredDate || !preferredTime || !reason) {
+        showToast("Please fill in contact method, future IST date, time, and reason.", "error");
+        return null;
+    }
+    if (preferredContact.includes("*")) {
+        showToast("Please enter 'phone', 'email', or your full saved contact rather than a masked value.", "error");
+        return null;
+    }
+
+    let selectedIdentities = [];
+    if (callbackInterestPickerEl && !callbackInterestPickerEl.hidden && typeof callbackInterestPickerEl.querySelectorAll === "function") {
+        callbackInterestPickerEl.querySelectorAll("input[type='checkbox']").forEach((cb) => {
+            if (cb.checked) {
+                const raw = cb.getAttribute("data-interest-key") || "";
+                const [source, listing_kind, external_id] = raw.split("|");
+                if (source && listing_kind && external_id) {
+                    selectedIdentities.push({ source, listing_kind, external_id });
+                }
+            }
+        });
+    }
+
+    let assocMode = callbackFormContext.associationMode || "preserve";
+    if (selectedIdentities.length > 0) {
+        assocMode = "replace";
+    } else if ((conversionState.active_interests || []).length > 0 && assocMode === "preserve" && callbackFormContext.mode === "request") {
+        assocMode = "general";
+    }
+
+    return performCustomerAction({
+        action: callbackFormContext.mode === "reschedule" ? "reschedule_callback" : "request_callback",
+        preferred_contact: preferredContact,
+        preferred_date: preferredDate,
+        preferred_time: preferredTime,
+        reason,
+        timezone: "Asia/Kolkata",
+        association_mode: assocMode,
+        interest_identities: selectedIdentities.length > 0 ? selectedIdentities : null
+    });
+}
+
+function createCallbackCard(_data) {
+    // Phase 7B: Do not infer external callback scheduling from intent/next_action
+    // or nonexistent _tool_results. Structured callback state belongs to Phase 7D.
     return null;
 }
 
@@ -1120,30 +2336,305 @@ function renderCallbackStatus(data) {
 // 11. PROPERTY LIST RENDERING
 // ==================================================
 
+function updateCompareUI() {
+    const count = selectedCompareKeys.size;
+    if (compareBar) {
+        const hasCards = Boolean(propertiesList && propertiesList.childElementCount > 0);
+        compareBar.hidden = !hasCards || !recommendationState.referenceable;
+    }
+    if (compareStatusEl) {
+        compareStatusEl.textContent = count === 0
+            ? "Select 2–5 properties to compare"
+            : `${count} of ${MAX_COMPARE_ITEMS} selected for comparison`;
+    }
+    updateSendButton();
+}
+
+function toggleCompareSelection(identity, checked, card = null, checkbox = null) {
+    if (!identity || !recommendationState.referenceable) {
+        if (checkbox) checkbox.checked = false;
+        return false;
+    }
+    if (checked) {
+        if (!selectedCompareKeys.has(identity) && selectedCompareKeys.size >= MAX_COMPARE_ITEMS) {
+            if (checkbox) checkbox.checked = false;
+            showToast(`You can compare up to ${MAX_COMPARE_ITEMS} properties at a time.`, "info");
+            return false;
+        }
+        selectedCompareKeys.add(identity);
+        if (card) card.classList.add("is-selected");
+    } else {
+        selectedCompareKeys.delete(identity);
+        if (card) card.classList.remove("is-selected");
+    }
+    updateCompareUI();
+    return true;
+}
+
+function clearCompareSelection() {
+    selectedCompareKeys.clear();
+    if (propertiesList && propertiesList.childNodes) {
+        propertiesList.childNodes.forEach((card) => {
+            if (card && card.classList) card.classList.remove("is-selected");
+        });
+    }
+    if (typeof document.querySelectorAll === "function") {
+        document.querySelectorAll(".compare-checkbox-label input").forEach((cb) => {
+            cb.checked = false;
+        });
+    }
+    updateCompareUI();
+}
+
+function getSelectedCompareEntries() {
+    const inv = recommendationState.inventory;
+    const list = inv === "live" ? recommendationState.liveListings : recommendationState.matchedProperties;
+    const entries = [];
+    (Array.isArray(list) ? list : []).forEach((item, idx) => {
+        const id = getCanonicalPropertyIdentity(item, inv);
+        if (id && selectedCompareKeys.has(id)) {
+            entries.push({ item, position: idx + 1, identity: id });
+        }
+    });
+    return entries;
+}
+
+async function executeComparison() {
+    if (busy || !recommendationState.referenceable) return null;
+    const entries = getSelectedCompareEntries();
+    if (entries.length < MIN_COMPARE_ITEMS) {
+        showToast(`Select at least ${MIN_COMPARE_ITEMS} properties to compare.`, "info");
+        return null;
+    }
+    const msg = buildComparisonMessage(entries, recommendationState.inventory);
+    if (!msg) return null;
+    const res = await sendMessage(msg);
+    if (res) switchMobilePanel("chat");
+    return res;
+}
+
+async function requestMoreOptions() {
+    if (busy || recommendationState.moreAvailable === false) return null;
+    const res = await sendMessage("Show me more options.");
+    return res;
+}
+
+function renderProviderCoverage(coverage, inventory) {
+    if (!providerCoverageEl) return;
+    providerCoverageEl.replaceChildren();
+    if (inventory !== "live" || !coverage || typeof coverage !== "object") {
+        providerCoverageEl.hidden = true;
+        return;
+    }
+
+    const eligible = Array.isArray(coverage.eligible) ? coverage.eligible : [];
+    const searched = Array.isArray(coverage.searched) ? coverage.searched : [];
+    const cacheServed = Array.isArray(coverage.cache_served) ? coverage.cache_served : [];
+    const skippedBudget = Array.isArray(coverage.skipped_budget) ? coverage.skipped_budget : [];
+    const failed = Array.isArray(coverage.failed) ? coverage.failed : [];
+    const noResults = Array.isArray(coverage.no_results) ? coverage.no_results : [];
+
+    const parts = [];
+    if (coverage.served_from_cache && searched.length === 0) {
+        parts.push("Showing cached results; no additional search credits used.");
+    } else if (eligible.length > 0) {
+        parts.push(`${searched.length} of ${eligible.length} eligible providers searched.`);
+    }
+    if (skippedBudget.length > 0) {
+        parts.push(`${skippedBudget.length} skipped due to conversation credit limit.`);
+    }
+    if (noResults.length > 0) {
+        parts.push(`${noResults.length} returned no matching results.`);
+    }
+    if (failed.length > 0) {
+        parts.push(`${failed.length} could not complete the search.`);
+    }
+    if (typeof coverage.credits_remaining === "number" && typeof coverage.credits_limit_per_conversation === "number") {
+        parts.push(`Search credits remaining: ${coverage.credits_remaining}/${coverage.credits_limit_per_conversation}.`);
+    }
+
+    if (parts.length === 0) {
+        providerCoverageEl.hidden = true;
+        return;
+    }
+
+    providerCoverageEl.appendChild(createTextElement("p", "coverage-summary", parts.join(" ")));
+
+    const details = document.createElement("details");
+    const summary = createTextElement("summary", "", "Provider details");
+    const list = document.createElement("ul");
+    list.className = "coverage-details-list";
+
+    const addGroup = (label, arr) => {
+        if (arr.length > 0) {
+            list.appendChild(createTextElement("li", "", `${label}: ${arr.join(", ")}`));
+        }
+    };
+    addGroup("Returned results", Array.isArray(coverage.returned_results) ? coverage.returned_results : []);
+    addGroup("Cached", cacheServed);
+    addGroup("No results", noResults);
+    addGroup("Skipped (credit limit)", skippedBudget);
+    addGroup("Skipped (exhausted)", Array.isArray(coverage.skipped_exhausted) ? coverage.skipped_exhausted : []);
+    addGroup("Failed", failed);
+
+    if (list.childElementCount > 0) {
+        details.append(summary, list);
+        providerCoverageEl.appendChild(details);
+    }
+
+    providerCoverageEl.hidden = false;
+}
+
 function clearProperties() {
     if (propertiesList) {
         propertiesList.replaceChildren();
     }
 
-    if (propertiesPanel) {
-        propertiesPanel.hidden = true;
+    if (propertiesStatusEl) {
+        propertiesStatusEl.textContent = "";
+        propertiesStatusEl.hidden = true;
+        propertiesStatusEl.classList.remove("status-info");
+    }
+
+    if (propertiesBadgeEl) {
+        propertiesBadgeEl.textContent = "";
+        propertiesBadgeEl.hidden = true;
+    }
+
+    if (propertiesBatchHeader) {
+        propertiesBatchHeader.replaceChildren();
+        propertiesBatchHeader.hidden = true;
+    }
+
+    if (providerCoverageEl) {
+        providerCoverageEl.replaceChildren();
+        providerCoverageEl.hidden = true;
+    }
+
+    if (compareBar) {
+        compareBar.hidden = true;
+    }
+
+    if (paginationControls) {
+        paginationControls.hidden = true;
+    }
+
+    if (propertiesEmpty) {
+        propertiesEmpty.textContent = "Property matches will appear here once you search.";
+        propertiesEmpty.hidden = false;
+    }
+
+    if (tabPropertiesCount) {
+        tabPropertiesCount.textContent = "0";
+        tabPropertiesCount.hidden = true;
     }
 }
 
-function renderProperties(properties, liveListings, matchSummaries) {
-    clearProperties();
+function applyRecommendationState(data) {
+    if (!data || typeof data !== "object") return;
 
-    if (!propertiesList || !propertiesPanel) {
+    const outcome = data.search_outcome && typeof data.search_outcome === "object"
+        ? data.search_outcome
+        : null;
+    const hasIncomingLive = Array.isArray(data.live_listings) && data.live_listings.length > 0;
+    const hasIncomingDemo = Array.isArray(data.matched_properties) && data.matched_properties.length > 0;
+
+    let status = outcome ? outcome.status : null;
+    if (!status) {
+        status = (hasIncomingLive || hasIncomingDemo) ? "ok" : "no_search";
+    }
+
+    if (status === "no_search") {
+        // Preserve existing recommendation batch and valid comparison selections.
         return;
     }
 
-    (Array.isArray(liveListings) ? liveListings : []).forEach((listing) => {
+    // Any search outcome (ok, empty, or failed) resets temporary comparison selections.
+    selectedCompareKeys.clear();
+
+    if (status === "ok") {
+        const nextInv = (outcome && outcome.inventory) || (hasIncomingLive ? "live" : "demo");
+        recommendationState = {
+            matchedProperties: Array.isArray(data.matched_properties) ? data.matched_properties : [],
+            liveListings: Array.isArray(data.live_listings) ? data.live_listings : [],
+            matchSummaries: data.match_summaries || {},
+            inventory: nextInv,
+            batchNumber: (recommendationState.batchNumber || 0) + 1,
+            isPrevious: Boolean(outcome && outcome.is_previous),
+            referenceable: outcome && typeof outcome.referenceable === "boolean" ? outcome.referenceable : true,
+            moreAvailable: outcome && typeof outcome.more_available === "boolean" ? outcome.more_available : null,
+            fromCache: Boolean(outcome && outcome.from_cache),
+            exploratory: Boolean(outcome && outcome.exploratory),
+            providerCoverage: data.provider_coverage || null,
+            emptyMessage: null
+        };
+    } else if (status === "empty") {
+        recommendationState = {
+            matchedProperties: [],
+            liveListings: [],
+            matchSummaries: {},
+            inventory: outcome ? outcome.inventory : null,
+            batchNumber: recommendationState.batchNumber || 0,
+            isPrevious: false,
+            referenceable: false,
+            moreAvailable: outcome && typeof outcome.more_available === "boolean" ? outcome.more_available : false,
+            fromCache: Boolean(outcome && outcome.from_cache),
+            exploratory: Boolean(outcome && outcome.exploratory),
+            providerCoverage: data.provider_coverage || null,
+            emptyMessage: (outcome && outcome.message) || "No properties matched your latest search."
+        };
+    } else if (status === "failed") {
+        const fallbackLive = hasIncomingLive ? data.live_listings : recommendationState.liveListings;
+        const fallbackDemo = hasIncomingDemo ? data.matched_properties : recommendationState.matchedProperties;
+        const fallbackSummaries = hasIncomingDemo ? (data.match_summaries || {}) : recommendationState.matchSummaries;
+        const hasFallback = fallbackLive.length > 0 || fallbackDemo.length > 0;
+        const nextInv = (outcome && outcome.inventory) || recommendationState.inventory || (fallbackLive.length > 0 ? "live" : "demo");
+        recommendationState = {
+            matchedProperties: fallbackDemo,
+            liveListings: fallbackLive,
+            matchSummaries: fallbackSummaries,
+            inventory: nextInv,
+            batchNumber: recommendationState.batchNumber || (hasFallback ? 1 : 0),
+            isPrevious: hasFallback,
+            referenceable: hasFallback && (outcome && typeof outcome.referenceable === "boolean" ? outcome.referenceable : true),
+            moreAvailable: outcome && typeof outcome.more_available === "boolean" ? outcome.more_available : recommendationState.moreAvailable,
+            fromCache: Boolean(outcome && outcome.from_cache),
+            exploratory: Boolean(outcome && outcome.exploratory),
+            providerCoverage: data.provider_coverage || recommendationState.providerCoverage,
+            emptyMessage: (outcome && outcome.message) || "The latest search could not be completed."
+        };
+    }
+
+    renderProperties(
+        recommendationState.matchedProperties,
+        recommendationState.liveListings,
+        recommendationState.matchSummaries,
+        recommendationState
+    );
+}
+
+function renderProperties(properties, liveListings, matchSummaries, meta = {}) {
+    clearProperties();
+
+    if (!propertiesList) {
+        return;
+    }
+
+    const liveArr = Array.isArray(liveListings) ? liveListings : [];
+    const demoArr = Array.isArray(properties) ? properties : [];
+    const isLive = meta.inventory === "live" || liveArr.length > 0;
+    const cardOpts = {
+        showActions: true,
+        referenceable: meta.referenceable !== false
+    };
+
+    liveArr.forEach((listing, idx) => {
         if (listing && typeof listing === "object" && !Array.isArray(listing)) {
-            propertiesList.appendChild(createLiveListingCard(listing));
+            propertiesList.appendChild(createLiveListingCard(listing, idx + 1, cardOpts));
         }
     });
 
-    (Array.isArray(properties) ? properties : []).forEach((property) => {
+    demoArr.forEach((property, idx) => {
         if (
             !property ||
             typeof property !== "object" ||
@@ -1154,15 +2645,71 @@ function renderProperties(properties, liveListings, matchSummaries) {
 
         const card = createPropertyCard(
             property,
-            matchSummaries ? matchSummaries[String(property.property_id)] : null
+            matchSummaries ? matchSummaries[String(property.property_id)] : null,
+            idx + 1,
+            cardOpts
         );
 
         propertiesList.appendChild(card);
     });
 
-    if (propertiesList.childElementCount > 0) {
-        propertiesPanel.hidden = false;
+    const count = propertiesList.childElementCount;
+
+    if (tabPropertiesCount) {
+        tabPropertiesCount.textContent = String(count);
+        tabPropertiesCount.hidden = count === 0;
     }
+
+    if (propertiesBadgeEl && count > 0) {
+        propertiesBadgeEl.textContent = isLive ? "Live Listings" : "Demo / Historical";
+        propertiesBadgeEl.hidden = false;
+    }
+
+    if (propertiesBatchHeader && count > 0) {
+        const headerParts = [
+            isLive ? "Live Batch" : "Demo Batch",
+            meta.batchNumber ? `#${meta.batchNumber}` : null,
+            `${count} ${count === 1 ? "property" : "properties"}`,
+            meta.fromCache ? "Cached" : null,
+            meta.exploratory ? "Exploratory" : null,
+            meta.isPrevious ? "Previous Results" : null
+        ].filter(Boolean);
+        propertiesBatchHeader.textContent = headerParts.join(" · ");
+        propertiesBatchHeader.hidden = false;
+    }
+
+    renderProviderCoverage(meta.providerCoverage, isLive ? "live" : "demo");
+
+    if (propertiesStatusEl && meta.isPrevious && count > 0) {
+        propertiesStatusEl.textContent = meta.emptyMessage
+            ? `Showing previous results — ${meta.emptyMessage}`
+            : "Showing previous search results.";
+        propertiesStatusEl.hidden = false;
+    }
+
+    if (paginationControls && count > 0) {
+        paginationControls.hidden = false;
+        if (paginationStatusEl) {
+            if (meta.moreAvailable === false) {
+                paginationStatusEl.textContent = "No more options available for this search.";
+            } else if (meta.moreAvailable === true) {
+                paginationStatusEl.textContent = "More options available.";
+            } else {
+                paginationStatusEl.textContent = "";
+            }
+        }
+    }
+
+    if (propertiesEmpty) {
+        if (count > 0) {
+            propertiesEmpty.hidden = true;
+        } else {
+            propertiesEmpty.textContent = meta.emptyMessage || "Property matches will appear here once you search.";
+            propertiesEmpty.hidden = false;
+        }
+    }
+
+    updateCompareUI();
 }
 
 // ==================================================
@@ -1170,7 +2717,7 @@ function renderProperties(properties, liveListings, matchSummaries) {
 // ==================================================
 
 async function requestAgentResponse(message) {
-    return fetch("/api/agent/turn", {
+    return fetchWithTimeout("/api/agent/turn", {
         method: "POST",
         headers: {
             "Content-Type": "application/json"
@@ -1179,18 +2726,31 @@ async function requestAgentResponse(message) {
             session_id: sessionId,
             message: message
         })
-    });
+    }, AGENT_TIMEOUT_MS);
 }
 
 // ==================================================
 // 13. MESSAGE SENDING
 // ==================================================
 
-async function sendMessage(message) {
+async function sendMessage(message, { fromVoice = false } = {}) {
     const cleanMessage = message.trim();
 
-    if (!cleanMessage || busy) return;
+    if (!cleanMessage || busy) return null;
+    if (!fromVoice && voiceState === "listening") {
+        showToast("Stop recording before sending a text message.", "info");
+        return null;
+    }
 
+    if (!fromVoice) {
+        stopCurrentAudio();
+        if (voiceState === "speaking") {
+            setVoiceState("idle");
+        }
+    }
+
+    const requestGen = sessionGeneration;
+    const myBusyToken = ++activeBusyToken;
     busy = true;
 
     updateSendButton();
@@ -1198,9 +2758,13 @@ async function sendMessage(message) {
     if (msgInput) {
         msgInput.disabled = true;
     }
+    if (chatContainer) {
+        chatContainer.setAttribute("aria-busy", "true");
+    }
 
     // Display the user message once.
     renderMessage(cleanMessage, "user");
+    hasUserActivity = true;
 
     // Show typing indicator while waiting.
     showTypingIndicator();
@@ -1210,24 +2774,32 @@ async function sendMessage(message) {
             await createConversation();
         }
 
+        if (requestGen !== sessionGeneration) return null;
+
         // Initial request.
         let response = await requestAgentResponse(cleanMessage);
 
-        // Recover from an expired or invalid session.
+        if (requestGen !== sessionGeneration) return null;
+
+        // Recover only from a definitive 404 (session not found before execution).
         if (response.status === 404) {
             console.warn(
                 "Session expired. Creating a new conversation."
             );
 
-            sessionStorage.removeItem(SESSION_STORAGE_KEY);
+            safeSessionRemove(SESSION_STORAGE_KEY);
 
             sessionId = null;
 
             await createConversation();
 
+            if (requestGen !== sessionGeneration) return null;
+
             // Retry the original message exactly once.
             response = await requestAgentResponse(cleanMessage);
         }
+
+        if (requestGen !== sessionGeneration) return null;
 
         if (!response.ok) {
             let errorDetail = `HTTP ${response.status}`;
@@ -1248,6 +2820,8 @@ async function sendMessage(message) {
 
         const data = await response.json();
 
+        if (requestGen !== sessionGeneration) return null;
+
         if (!data || typeof data.reply !== "string") {
             throw new Error(
                 "Invalid response received from the agent."
@@ -1266,12 +2840,13 @@ async function sendMessage(message) {
         // Structured customer requirements.
         renderRequirements(data.requirements);
 
-        // Matched property cards.
-        renderProperties(
-            data.matched_properties,
-            data.live_listings,
-            data.match_summaries
-        );
+        // Structured conversion state (interests, lead, consents, callbacks).
+        if (data.conversion_state) {
+            applyConversionState(data.conversion_state);
+        }
+
+        // Matched property cards (preserving previous batch on non-search turns).
+        applyRecommendationState(data);
 
         // Clear input only after successful completion.
         if (msgInput) {
@@ -1284,6 +2859,8 @@ async function sendMessage(message) {
         return data;
 
     } catch (error) {
+        if (requestGen !== sessionGeneration) return null;
+
         console.error("Message sending failed:", error);
 
         hideTypingIndicator();
@@ -1293,30 +2870,41 @@ async function sendMessage(message) {
             msgInput.value = cleanMessage;
         }
 
-        showError(
-            "I couldn't process your message. Please try again."
-        );
+        const rec = sessionId ? await reconcileSessionState({ includeMessages: true }) : { ok: false };
+        if (requestGen !== sessionGeneration) return null;
+
+        const errMsg = rec.ok
+            ? "The response was interrupted, so I refreshed your saved conversation state. Check above before resending."
+            : "I couldn't verify whether your message was processed. Please check your connection or retry.";
+
+        showError(errMsg);
 
         showToast(
-            error.message || "Something went wrong. Please try again.",
+            (error && error.name === "AbortError" ? "Request timed out." : error.message) || "Something went wrong.",
             "error"
         );
 
-        setStatus("Request failed", false);
+        setStatus(rec.ok ? "Connected" : "Request failed", rec.ok);
 
         return null;
 
     } finally {
-        busy = false;
+        if (myBusyToken === activeBusyToken) {
+            busy = false;
 
-        if (msgInput) {
-            msgInput.disabled = false;
-        }
+            if (chatContainer) {
+                chatContainer.setAttribute("aria-busy", "false");
+            }
 
-        updateSendButton();
+            if (msgInput) {
+                msgInput.disabled = false;
+            }
 
-        if (msgInput) {
-            msgInput.focus();
+            updateSendButton();
+
+            if (msgInput && !fromVoice && typeof msgInput.focus === "function") {
+                msgInput.focus();
+            }
         }
     }
 }
@@ -1436,13 +3024,42 @@ function micErrorMessage(error) {
 // 14. VOICE MODULE
 // ==================================================
 
+const VOICE_TRANSITIONS = {
+    idle: new Set(["idle", "requesting_microphone", "synthesizing", "speaking"]),
+    requesting_microphone: new Set(["listening", "idle"]),
+    listening: new Set(["listening", "transcribing", "idle"]),
+    transcribing: new Set(["processing", "idle"]),
+    processing: new Set(["synthesizing", "idle"]),
+    synthesizing: new Set(["speaking", "idle"]),
+    speaking: new Set(["speaking", "idle", "requesting_microphone"])
+};
+
+function transitionVoiceState(nextState, detail = "") {
+    const allowed = VOICE_TRANSITIONS[voiceState];
+    if (!allowed || !allowed.has(nextState)) {
+        return false;
+    }
+    setVoiceState(nextState, detail);
+    return true;
+}
+
 function setVoiceState(state, detail = "") {
     voiceState = state;
 
+    const visualClass = {
+        idle: null,
+        requesting_microphone: "thinking",
+        listening: "listening",
+        transcribing: "thinking",
+        processing: "thinking",
+        synthesizing: "thinking",
+        speaking: "speaking"
+    }[state];
+
     if (micBtn) {
         micBtn.classList.remove("listening", "thinking", "speaking");
-        if (state !== "idle") {
-            micBtn.classList.add(state);
+        if (visualClass) {
+            micBtn.classList.add(visualClass);
         }
 
         micBtn.setAttribute("aria-pressed", state === "listening" ? "true" : "false");
@@ -1450,33 +3067,148 @@ function setVoiceState(state, detail = "") {
             "aria-label",
             {
                 idle: "Start voice input",
-                listening: "Stop recording",
-                thinking: "Processing voice input",
+                requesting_microphone: "Cancel microphone request",
+                listening: "Stop recording and send",
+                transcribing: "Transcribing voice input",
+                processing: "Processing voice message",
+                synthesizing: "Preparing voice reply",
                 speaking: "Stop speaking"
-            }[state]
+            }[state] || "Voice input"
         );
         micBtn.title = {
             idle: "Tap to speak",
-            listening: "Tap to stop",
-            thinking: "Processing…",
+            requesting_microphone: "Requesting microphone… tap to cancel",
+            listening: "Tap to stop and send",
+            transcribing: "Transcribing…",
+            processing: "Processing…",
+            synthesizing: "Preparing voice…",
             speaking: "Tap to stop speaking"
-        }[state];
+        }[state] || "Tap to speak";
     }
 
     if (voiceStatusEl) {
         voiceStatusEl.classList.remove("active", "listening", "thinking", "speaking");
 
         const labels = {
+            requesting_microphone: "Requesting microphone permission…",
             listening: "Listening…",
-            thinking: "Processing…",
+            transcribing: "Transcribing…",
+            processing: "Processing…",
+            synthesizing: "Preparing voice response…",
             speaking: "Speaking…"
         };
 
-        if (labels[state]) {
-            voiceStatusEl.textContent = detail || labels[state];
-            voiceStatusEl.classList.add("active", state);
+        if (labels[state] || detail) {
+            const msg = detail || labels[state] || "Ready to speak";
+            if (voiceStatusTextEl) {
+                voiceStatusTextEl.textContent = msg;
+            } else {
+                voiceStatusEl.textContent = msg;
+            }
+            if (visualClass) {
+                voiceStatusEl.classList.add("active", visualClass);
+            }
+            voiceStatusEl.hidden = false;
+        } else {
+            if (voiceStatusTextEl) {
+                voiceStatusTextEl.textContent = "";
+            } else {
+                voiceStatusEl.textContent = "";
+            }
+            voiceStatusEl.hidden = true;
         }
     }
+
+    if (voiceCancelBtn) {
+        const cancellable = state === "requesting_microphone" || state === "listening" || state === "transcribing" || state === "synthesizing";
+        voiceCancelBtn.hidden = !cancellable;
+    }
+
+    updateSendButton();
+}
+
+const RECORDING_MIME_CANDIDATES = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/ogg",
+    "audio/mp4",
+    "audio/aac"
+];
+
+function selectRecordingMimeType() {
+    if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+        return "";
+    }
+    for (const candidate of RECORDING_MIME_CANDIDATES) {
+        if (MediaRecorder.isTypeSupported(candidate)) {
+            return candidate;
+        }
+    }
+    return "";
+}
+
+function extensionForMimeType(mimeType) {
+    const base = String(mimeType || "").split(";")[0].trim().toLowerCase();
+    switch (base) {
+        case "audio/webm":
+            return "recording.webm";
+        case "audio/ogg":
+            return "recording.ogg";
+        case "audio/mp4":
+        case "audio/m4a":
+            return "recording.mp4";
+        case "audio/aac":
+            return "recording.aac";
+        case "audio/wav":
+        case "audio/x-wav":
+            return "recording.wav";
+        case "audio/mpeg":
+        case "audio/mp3":
+            return "recording.mp3";
+        default:
+            return null;
+    }
+}
+
+function releaseActiveStream() {
+    if (activeStream && typeof activeStream.getTracks === "function") {
+        activeStream.getTracks().forEach((track) => {
+            if (track && typeof track.stop === "function") track.stop();
+        });
+    }
+    activeStream = null;
+}
+
+function abortVoiceRequests() {
+    if (sttAbortController) {
+        sttAbortController.abort();
+        sttAbortController = null;
+    }
+    if (ttsAbortController) {
+        ttsAbortController.abort();
+        ttsAbortController = null;
+    }
+}
+
+function cleanupVoiceResources(detail = "") {
+    voiceOpToken += 1;
+    discardCurrentRecording = true;
+    stopHandsFree();
+    clearRecordingTimers();
+    abortVoiceRequests();
+    if (mediaRecorder && mediaRecorder.state === "recording") {
+        try {
+            mediaRecorder.stop();
+        } catch {
+            // ignore stop errors during cleanup
+        }
+    }
+    mediaRecorder = null;
+    audioChunks = [];
+    releaseActiveStream();
+    stopCurrentAudio();
+    setVoiceState("idle", detail);
 }
 
 // --------------------------------------------------
@@ -1528,11 +3260,15 @@ function stopCurrentAudio() {
         currentAudio.currentTime = 0;
         currentAudio = null;
     }
+    if (activeAudioUrl) {
+        URL.revokeObjectURL(activeAudioUrl);
+        activeAudioUrl = null;
+    }
 
     if (finishCurrentSegment) {
         const finish = finishCurrentSegment;
         finishCurrentSegment = null;
-        finish();
+        finish("stopped");
     }
 
     setPlaybackState("idle");
@@ -1555,74 +3291,137 @@ function togglePause() {
 function playBlob(blob, token) {
     return new Promise((resolve) => {
         const url = URL.createObjectURL(blob);
+        activeAudioUrl = url;
         const audio = new Audio(url);
-        const done = () => {
-            URL.revokeObjectURL(url);
+        let settled = false;
+        const done = (outcome = "ended") => {
+            if (settled) return;
+            settled = true;
+            if (typeof audio.removeEventListener === "function") {
+                audio.removeEventListener("ended", onEnded);
+                audio.removeEventListener("error", onError);
+            }
+            if (activeAudioUrl === url) {
+                URL.revokeObjectURL(url);
+                activeAudioUrl = null;
+            } else {
+                URL.revokeObjectURL(url);
+            }
 
             if (currentAudio === audio) currentAudio = null;
             if (finishCurrentSegment === done) finishCurrentSegment = null;
 
-            resolve();
+            resolve(outcome);
         };
+        const onEnded = () => done("ended");
+        const onError = () => done("error");
 
         finishCurrentSegment = done;
         currentAudio = audio;
 
-        audio.addEventListener("ended", done);
-        audio.addEventListener("error", done);
+        audio.addEventListener("ended", onEnded);
+        audio.addEventListener("error", onError);
 
         if (token !== playbackToken) {
-            done();
+            done("stopped");
             return;
         }
 
-        audio.play().catch(done);
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.then === "function") {
+            playPromise.then(
+                () => {
+                    if (token === playbackToken) {
+                        setPlaybackState("playing");
+                        setVoiceState("speaking");
+                    }
+                },
+                (err) => {
+                    const blocked = err && err.name === "NotAllowedError";
+                    done(blocked ? "autoplay_blocked" : "error");
+                }
+            );
+        }
     });
 }
 
-async function fetchSpeechSegment(text, languageCode) {
+async function fetchSpeechSegment(text, languageCode, opToken, gen) {
     const ttsLang = languageCode && languageCode.includes("-")
         ? languageCode
         : "en-IN";
 
-    const response = await fetch("/api/voice/tts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, language_code: ttsLang })
-    });
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    ttsAbortController = controller;
+    const timer = controller ? setTimeout(() => controller.abort(), TTS_TIMEOUT_MS) : null;
 
-    if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        const error = new Error(voiceErrorMessage(response.status, errorData.detail));
+    try {
+        const response = await fetch("/api/voice/tts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text, language_code: ttsLang }),
+            ...(controller ? { signal: controller.signal } : {})
+        });
 
-        error.status = response.status;
+        if (opToken !== voiceOpToken || gen !== sessionGeneration) {
+            return null;
+        }
+
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            const error = new Error(voiceErrorMessage(response.status, errorData.detail));
+
+            error.status = response.status;
+            throw error;
+        }
+
+        const buf = await response.arrayBuffer();
+        if (!buf || buf.byteLength === 0) {
+            throw new Error("Voice synthesis returned empty audio.");
+        }
+        return new Blob([buf], { type: "audio/mpeg" });
+    } catch (error) {
+        if (error && error.name === "AbortError") {
+            const timeoutErr = new Error(
+                opToken !== voiceOpToken || gen !== sessionGeneration
+                    ? "Voice synthesis cancelled."
+                    : voiceErrorMessage(504)
+            );
+            timeoutErr.cancelled = opToken !== voiceOpToken || gen !== sessionGeneration;
+            throw timeoutErr;
+        }
         throw error;
+    } finally {
+        if (timer) clearTimeout(timer);
+        if (ttsAbortController === controller) {
+            ttsAbortController = null;
+        }
     }
-
-    return new Blob([await response.arrayBuffer()], { type: "audio/mpeg" });
 }
 
-// Plays a list of audio blobs in order. Returns true if every one finished.
+// Plays a list of audio blobs in order. Returns { completed, autoplayBlocked }.
 async function playBlobs(blobPromises, token) {
     for (let index = 0; index < blobPromises.length; index += 1) {
-        if (token !== playbackToken) return false;
+        if (token !== playbackToken) return { completed: false, autoplayBlocked: false };
 
         const blob = await blobPromises[index];
 
-        if (token !== playbackToken) return false;
+        if (!blob || token !== playbackToken) return { completed: false, autoplayBlocked: false };
 
-        setPlaybackState("playing");
-        setVoiceState("speaking");
-
-        await playBlob(blob, token);
+        const outcome = await playBlob(blob, token);
+        if (outcome === "autoplay_blocked") {
+            return { completed: false, autoplayBlocked: true };
+        }
+        if (outcome !== "ended") {
+            return { completed: false, autoplayBlocked: false };
+        }
     }
 
-    return token === playbackToken;
+    return { completed: token === playbackToken, autoplayBlocked: false };
 }
 
 // Speaks a reply: split into segments, fetch the next while one plays.
-async function speakText(text, languageCode) {
-    const segments = splitForSpeech(text);
+async function speakText(text, languageCode, opToken = voiceOpToken, gen = sessionGeneration) {
+    const segments = splitForSpeech(text).slice(0, MAX_TTS_SEGMENTS);
 
     if (segments.length === 0) return false;
 
@@ -1632,18 +3431,16 @@ async function speakText(text, languageCode) {
     const blobs = [];
 
     setPlaybackState("loading");
-    setVoiceState("speaking", "Generating audio…");
+    transitionVoiceState("synthesizing", "Preparing voice response…");
 
-    // Each segment starts fetching once the previous one has been requested,
-    // so playback of segment 1 overlaps fetching of segment 2.
     const promises = [];
     let chain = Promise.resolve();
 
     segments.forEach((segment, index) => {
         const request = chain.then(() => {
-            if (token !== playbackToken) return null;
+            if (token !== playbackToken || opToken !== voiceOpToken || gen !== sessionGeneration) return null;
 
-            return fetchSpeechSegment(segment, languageCode);
+            return fetchSpeechSegment(segment, languageCode, opToken, gen);
         });
 
         const stored = request.then((blob) => {
@@ -1652,49 +3449,60 @@ async function speakText(text, languageCode) {
             return blob;
         });
 
-        // A failed segment stops the later ones from being requested.
         stored.catch(() => {});
         promises.push(stored);
         chain = stored;
     });
 
     let completed = false;
+    let autoplayBlocked = false;
 
     try {
         const ready = promises.map((promise) => {
-            const next = promise.then((blob) => blob || new Blob());
-
-            // Later segments fail too once one has failed; only the first
-            // failure is reported, so the rest must not be left unhandled.
+            const next = promise.then((blob) => blob || null);
             next.catch(() => {});
-
             return next;
         });
 
-        completed = await playBlobs(ready, token);
+        const playRes = await playBlobs(ready, token);
+        completed = playRes.completed;
+        autoplayBlocked = playRes.autoplayBlocked;
     } catch (error) {
-        console.warn("TTS playback failed:", error);
-        showToast(error.message || voiceErrorMessage(0), "error");
+        if (!error || !error.cancelled) {
+            console.warn("TTS playback failed:", error);
+            showToast((error && error.message) || voiceErrorMessage(0), "error");
+        }
     }
 
     if (token === playbackToken) {
-        if (completed && blobs.length === segments.length) {
+        if (blobs.length === segments.length) {
             lastSpoken = { text, language: languageCode, blobs: blobs.slice() };
+        } else if (autoplayBlocked) {
+            lastSpoken = { text, language: languageCode, blobs: [] };
+        }
+
+        if (autoplayBlocked) {
+            showToast("Audio playback was blocked by the browser. Tap Replay to listen.", "info");
         }
 
         setPlaybackState("idle");
     }
 
-    return completed && token === playbackToken;
+    return completed && token === playbackToken && opToken === voiceOpToken && gen === sessionGeneration;
 }
 
 async function replayLastReply() {
-    if (!lastSpoken || playbackState === "loading") return;
+    if (!lastSpoken || playbackState === "loading" || busy) return;
 
     const { blobs, text, language } = lastSpoken;
 
     if (!blobs || blobs.length === 0) {
-        await speakText(text, language);
+        const opToken = voiceOpToken;
+        const gen = sessionGeneration;
+        await speakText(text, language, opToken, gen);
+        if (opToken === voiceOpToken && gen === sessionGeneration) {
+            setVoiceState("idle");
+        }
         return;
     }
 
@@ -1702,7 +3510,7 @@ async function replayLastReply() {
 
     const token = playbackToken;
 
-    setVoiceState("speaking");
+    transitionVoiceState("speaking");
 
     await playBlobs(blobs.map((blob) => Promise.resolve(blob)), token);
 
@@ -1726,9 +3534,18 @@ function clearRecordingTimers() {
         clearTimeout(recordingStopTimeout);
         recordingStopTimeout = null;
     }
+
+    if (handsFreeTimer) {
+        clearTimeout(handsFreeTimer);
+        handsFreeTimer = null;
+    }
 }
 
 function stopHandsFree(reason) {
+    if (handsFreeTimer) {
+        clearTimeout(handsFreeTimer);
+        handsFreeTimer = null;
+    }
     if (!handsFree) return;
 
     handsFree = false;
@@ -1740,6 +3557,9 @@ function stopHandsFree(reason) {
 }
 
 async function startListening() {
+    if (busy || (voiceState !== "idle" && voiceState !== "speaking")) {
+        return;
+    }
     if (
         !navigator.mediaDevices ||
         typeof navigator.mediaDevices.getUserMedia !== "function" ||
@@ -1757,36 +3577,78 @@ async function startListening() {
         return;
     }
 
+    stopCurrentAudio();
+    if (voiceState === "speaking") {
+        setVoiceState("idle");
+    }
+
+    const opToken = ++voiceOpToken;
+    const gen = sessionGeneration;
+    discardCurrentRecording = false;
+    transitionVoiceState("requesting_microphone", "Requesting microphone permission…");
+
     try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
 
+        // If cancelled or session changed while permission dialog was open, stop tracks immediately.
+        if (opToken !== voiceOpToken || gen !== sessionGeneration || voiceState !== "requesting_microphone") {
+            if (stream && typeof stream.getTracks === "function") {
+                stream.getTracks().forEach((track) => {
+                    if (track && typeof track.stop === "function") track.stop();
+                });
+            }
+            return;
+        }
+
+        activeStream = stream;
         audioChunks = [];
 
-        // Prefer webm/opus; fall back to whatever the browser supports.
-        const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-            ? "audio/webm;codecs=opus"
-            : "";
+        const mimeType = selectRecordingMimeType();
+        const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : {});
+        mediaRecorder = recorder;
+        let recorderHandled = false;
 
-        mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : {});
-
-        mediaRecorder.addEventListener("dataavailable", (event) => {
-            if (event.data.size > 0) {
+        recorder.addEventListener("dataavailable", (event) => {
+            if (event && event.data && event.data.size > 0) {
                 audioChunks.push(event.data);
             }
         });
 
-        mediaRecorder.addEventListener("stop", () => {
-            // Release the microphone.
-            stream.getTracks().forEach((track) => track.stop());
+        recorder.addEventListener("error", () => {
+            if (recorderHandled) return;
+            recorderHandled = true;
+            releaseActiveStream();
+            clearRecordingTimers();
+            if (mediaRecorder === recorder) mediaRecorder = null;
+            audioChunks = [];
+            showToast("Microphone recording failed. Please try again.", "error");
+            stopHandsFree();
+            if (opToken === voiceOpToken && gen === sessionGeneration) {
+                setVoiceState("idle");
+            }
+        });
+
+        recorder.addEventListener("stop", () => {
+            if (recorderHandled) return;
+            recorderHandled = true;
+
+            releaseActiveStream();
             clearRecordingTimers();
 
+            const recordedChunks = audioChunks.slice();
+            const recMime = recorder.mimeType || mimeType || "";
+            if (mediaRecorder === recorder) mediaRecorder = null;
+            audioChunks = [];
+
+            if (discardCurrentRecording || opToken !== voiceOpToken || gen !== sessionGeneration) {
+                return;
+            }
+
             const seconds = (Date.now() - recordingStartedAt) / 1000;
-            const audioBlob = new Blob(audioChunks, {
-                type: mediaRecorder.mimeType || "audio/webm"
-            });
+            const audioBlob = new Blob(recordedChunks, recMime ? { type: recMime } : {});
 
             if (audioBlob.size > 0 && seconds >= MIN_RECORDING_SECONDS) {
-                processVoiceInput(audioBlob);
+                processVoiceInput(audioBlob, opToken, gen);
             } else {
                 showToast(voiceErrorMessage(400), "error");
                 handleEmptyTranscript();
@@ -1794,16 +3656,14 @@ async function startListening() {
             }
         });
 
-        stopCurrentAudio();
-
         recordingStartedAt = Date.now();
-        mediaRecorder.start();
-        setVoiceState("listening");
+        recorder.start();
+        transitionVoiceState("listening", `Listening… 0:00 — tap to stop (max ${MAX_RECORDING_SECONDS}s)`);
 
         recordingTimer = setInterval(() => {
             const elapsed = (Date.now() - recordingStartedAt) / 1000;
 
-            if (voiceState === "listening") {
+            if (opToken === voiceOpToken && voiceState === "listening") {
                 setVoiceState(
                     "listening",
                     `Listening… ${formatDuration(elapsed)} — tap to stop`
@@ -1812,7 +3672,7 @@ async function startListening() {
         }, 250);
 
         recordingStopTimeout = setTimeout(() => {
-            if (voiceState === "listening") {
+            if (opToken === voiceOpToken && voiceState === "listening") {
                 showToast(
                     `Recording stopped after ${MAX_RECORDING_SECONDS} seconds.`,
                     "info"
@@ -1823,9 +3683,15 @@ async function startListening() {
 
     } catch (error) {
         console.error("Microphone access failed:", error);
-        showToast(micErrorMessage(error), "error");
-        stopHandsFree();
-        setVoiceState("idle");
+        releaseActiveStream();
+        clearRecordingTimers();
+        mediaRecorder = null;
+        audioChunks = [];
+        if (opToken === voiceOpToken && gen === sessionGeneration) {
+            showToast(micErrorMessage(error), "error");
+            stopHandsFree();
+            setVoiceState("idle");
+        }
     }
 }
 
@@ -1833,6 +3699,10 @@ function stopListening() {
     if (mediaRecorder && mediaRecorder.state === "recording") {
         mediaRecorder.stop();
     }
+}
+
+function cancelVoiceInteraction() {
+    cleanupVoiceResources("Cancelled");
 }
 
 function handleEmptyTranscript() {
@@ -1845,29 +3715,60 @@ function handleEmptyTranscript() {
     }
 }
 
-function resumeHandsFree() {
+function resumeHandsFree(opToken = voiceOpToken, gen = sessionGeneration) {
     if (!handsFree || voiceState !== "idle") return;
+    if (opToken !== voiceOpToken || gen !== sessionGeneration) return;
+    if (typeof document !== "undefined" && document.hidden === true) return;
 
-    setTimeout(() => {
-        if (handsFree && voiceState === "idle" && !busy) {
+    if (handsFreeTimer) clearTimeout(handsFreeTimer);
+    handsFreeTimer = setTimeout(() => {
+        handsFreeTimer = null;
+        if (
+            handsFree &&
+            voiceState === "idle" &&
+            !busy &&
+            opToken === voiceOpToken &&
+            gen === sessionGeneration &&
+            !(typeof document !== "undefined" && document.hidden === true)
+        ) {
             startListening();
         }
     }, 500);
 }
 
-async function processVoiceInput(audioBlob) {
-    setVoiceState("thinking");
+async function processVoiceInput(audioBlob, opToken = voiceOpToken, gen = sessionGeneration) {
+    if (opToken !== voiceOpToken || gen !== sessionGeneration) return;
+
+    const effectiveMime = (audioBlob && audioBlob.type) || "";
+    const uploadName = extensionForMimeType(effectiveMime);
+    if (!uploadName) {
+        showToast(voiceErrorMessage(415), "error");
+        stopHandsFree();
+        setVoiceState("idle");
+        return;
+    }
+
+    transitionVoiceState("transcribing", "Transcribing…");
+
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    sttAbortController = controller;
+    const timer = controller ? setTimeout(() => controller.abort(), STT_TIMEOUT_MS) : null;
 
     try {
         // Step 1: Speech-to-text.
         const formData = new FormData();
-        formData.append("file", audioBlob, "recording.webm");
+        formData.append("file", audioBlob, uploadName);
         formData.append("language", "unknown"); // Auto-detect language.
 
         const sttResponse = await fetch("/api/voice/stt", {
             method: "POST",
-            body: formData
+            body: formData,
+            ...(controller ? { signal: controller.signal } : {})
         });
+
+        if (opToken !== voiceOpToken || gen !== sessionGeneration) {
+            return;
+        }
 
         if (!sttResponse.ok) {
             const errorData = await sttResponse.json().catch(() => ({}));
@@ -1880,7 +3781,7 @@ async function processVoiceInput(audioBlob) {
         }
 
         const sttResult = await sttResponse.json();
-        const transcript = sttResult.transcript;
+        const transcript = sttResult && typeof sttResult.transcript === "string" ? sttResult.transcript : "";
 
         if (!transcript || !transcript.trim()) {
             showToast(
@@ -1889,14 +3790,19 @@ async function processVoiceInput(audioBlob) {
             );
             handleEmptyTranscript();
             setVoiceState("idle");
-            resumeHandsFree();
+            resumeHandsFree(opToken, gen);
             return;
         }
 
         emptyTranscriptStreak = 0;
 
         // Step 2: Send transcript to the agent (reuse sendMessage).
-        const agentData = await sendMessage(transcript);
+        transitionVoiceState("processing", "Processing…");
+        const agentData = await sendMessage(transcript, { fromVoice: true });
+
+        if (opToken !== voiceOpToken || gen !== sessionGeneration) {
+            return;
+        }
 
         if (!agentData) {
             stopHandsFree();
@@ -1908,22 +3814,33 @@ async function processVoiceInput(audioBlob) {
         const spokenText = agentData.spoken_reply || agentData.reply;
         const detectedLang = sttResult.language_code || "en-IN";
 
-        const finished = await speakText(spokenText, detectedLang);
+        const finished = await speakText(spokenText, detectedLang, opToken, gen);
 
-        setVoiceState("idle");
-
-        if (finished) {
-            resumeHandsFree();
-        } else if (playbackState === "idle" && !lastSpoken) {
-            // Audio failed: the reply is still shown as text.
-            stopHandsFree();
+        if (opToken === voiceOpToken && gen === sessionGeneration) {
+            setVoiceState("idle");
+            if (finished) {
+                resumeHandsFree(opToken, gen);
+            } else if (playbackState === "idle") {
+                stopHandsFree();
+            }
         }
 
     } catch (error) {
+        if (opToken !== voiceOpToken || gen !== sessionGeneration) {
+            return;
+        }
+        const msg = error && error.name === "AbortError"
+            ? voiceErrorMessage(504)
+            : ((error && error.message) || voiceErrorMessage(0));
         console.error("Voice processing failed:", error);
-        showToast(error.message || voiceErrorMessage(0), "error");
+        showToast(msg, "error");
         stopHandsFree();
         setVoiceState("idle");
+    } finally {
+        if (timer) clearTimeout(timer);
+        if (sttAbortController === controller) {
+            sttAbortController = null;
+        }
     }
 }
 
@@ -1933,19 +3850,25 @@ function handleMicClick() {
             startListening();
             break;
 
+        case "requesting_microphone":
+            cancelVoiceInteraction();
+            break;
+
         case "listening":
             stopListening();
             break;
 
         case "speaking":
-            // Barge-in: stop playback and return to idle.
+            // Sequential stop: halt playback and return to idle.
             stopHandsFree();
             stopCurrentAudio();
             setVoiceState("idle");
             break;
 
-        case "thinking":
-            // Ignore clicks while processing.
+        case "transcribing":
+        case "processing":
+        case "synthesizing":
+            // Ignore mic clicks during active network/synthesis phases (use Cancel button for STT/TTS).
             break;
     }
 }
@@ -1998,8 +3921,92 @@ function initializeSuggestionButtons() {
 // 16. APPLICATION INITIALIZATION
 // ==================================================
 
+function switchMobilePanel(panelKey) {
+    const tabs = document.querySelectorAll(".mobile-tab");
+    const panels = document.querySelectorAll("[data-mobile-panel]");
+    tabs.forEach((tab) => {
+        const active = tab.getAttribute("data-panel") === panelKey;
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    panels.forEach((panel) => {
+        const active = panel.getAttribute("data-mobile-panel") === panelKey;
+        panel.classList.toggle("is-active-mobile", active);
+    });
+}
+
+function initializeMobileTabs() {
+    const tabs = Array.from(document.querySelectorAll(".mobile-tab"));
+    if (tabs.length === 0) return;
+
+    tabs.forEach((tab, idx) => {
+        tab.addEventListener("click", () => {
+            const key = tab.getAttribute("data-panel");
+            if (key) switchMobilePanel(key);
+        });
+        tab.addEventListener("keydown", (event) => {
+            if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+                event.preventDefault();
+                const dir = event.key === "ArrowRight" ? 1 : -1;
+                const next = tabs[(idx + dir + tabs.length) % tabs.length];
+                const key = next.getAttribute("data-panel");
+                if (key) switchMobilePanel(key);
+                if (typeof next.focus === "function") next.focus();
+            }
+        });
+    });
+}
+
 async function init() {
+    if (appInitialized) return;
+    appInitialized = true;
     updateSendButton();
+
+    if (newChatBtn) {
+        newChatBtn.addEventListener("click", () => {
+            startNewConversation();
+        });
+    }
+
+    if (sessionRetryBtn) {
+        sessionRetryBtn.addEventListener("click", () => {
+            initializeConversation();
+        });
+    }
+
+    if (editReqBtn) {
+        editReqBtn.addEventListener("click", () => {
+            switchMobilePanel("chat");
+            if (msgInput) {
+                if (!msgInput.value.trim()) {
+                    msgInput.value = "Update my preferences: ";
+                }
+                autoResizeInput();
+                updateSendButton();
+                if (typeof msgInput.focus === "function") msgInput.focus();
+            }
+        });
+    }
+
+    initializeMobileTabs();
+
+    if (compareSelectedBtn) {
+        compareSelectedBtn.addEventListener("click", () => {
+            executeComparison();
+        });
+    }
+
+    if (clearCompareBtn) {
+        clearCompareBtn.addEventListener("click", () => {
+            clearCompareSelection();
+        });
+    }
+
+    if (showMoreBtn) {
+        showMoreBtn.addEventListener("click", () => {
+            requestMoreOptions();
+        });
+    }
 
     // Send button.
     if (sendBtn) {
@@ -2023,6 +4030,12 @@ async function init() {
     if (micBtn) {
         micBtn.addEventListener("click", handleMicClick);
     }
+    if (voiceCancelBtn) {
+        voiceCancelBtn.addEventListener("click", cancelVoiceInteraction);
+    }
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("pagehide", () => cleanupVoiceResources());
+    }
 
     // Spoken reply controls and hands-free mode.
     if (pauseBtn) pauseBtn.addEventListener("click", togglePause);
@@ -2043,6 +4056,54 @@ async function init() {
     }
 
     updatePlaybackControls();
+    applyConversionState(emptyConversionState());
+
+    if (contactFormEl) {
+        contactFormEl.addEventListener("submit", submitContactForm);
+    }
+    if (callbackFormEl) {
+        callbackFormEl.addEventListener("submit", submitCallbackForm);
+    }
+    if (openGeneralCallbackBtn) {
+        openGeneralCallbackBtn.addEventListener("click", () => {
+            openCallbackForm({ mode: "request", associationMode: "general", preselected: [] });
+        });
+    }
+    if (cancelCallbackFormBtn) {
+        cancelCallbackFormBtn.addEventListener("click", () => {
+            closeCallbackForm();
+        });
+    }
+    if (clearCallbackTimeBtn) {
+        clearCallbackTimeBtn.addEventListener("click", () => {
+            if (callbackTimeInput) {
+                callbackTimeInput.value = "";
+                if (typeof callbackTimeInput.focus === "function") callbackTimeInput.focus();
+            }
+        });
+    }
+    if (keepCallbackBtn) {
+        keepCallbackBtn.addEventListener("click", () => {
+            closeCancelCallbackConfirm();
+        });
+    }
+    if (confirmCancelCallbackBtn) {
+        confirmCancelCallbackBtn.addEventListener("click", () => {
+            const currentCb = conversionState && conversionState.open_callback;
+            if (!pendingCancelCallback || !currentCb || currentCb.callback_id !== pendingCancelCallback.callbackId || pendingCancelCallback.sessionId !== sessionId) {
+                closeCancelCallbackConfirm();
+                return null;
+            }
+            return performCustomerAction({ action: "cancel_callback" });
+        });
+    }
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("keydown", (ev) => {
+            if (ev && ev.key === "Escape" && callbackCancelConfirmEl && !callbackCancelConfirmEl.hidden) {
+                closeCancelCallbackConfirm();
+            }
+        });
+    }
 
     // Suggested prompts.
     initializeSuggestionButtons();
@@ -2068,11 +4129,52 @@ if (typeof module !== "undefined" && module.exports) {
         parseMarkdown,
         splitTableRow,
         createPropertyCard,
+        createLiveListingCard,
         createCallbackCard,
         createMatchSection,
         splitForSpeech,
         voiceErrorMessage,
         micErrorMessage,
         formatDuration,
+        renderRequirements,
+        applyRecommendationState,
+        renderProperties,
+        initializeConversation,
+        startNewConversation,
+        sendMessage,
+        startListening,
+        switchMobilePanel,
+        getCanonicalPropertyIdentity,
+        formatLiveBedrooms,
+        formatLivePrice,
+        buildDetailsMessage,
+        buildComparisonMessage,
+        toggleCompareSelection,
+        clearCompareSelection,
+        executeComparison,
+        requestMoreOptions,
+        renderProviderCoverage,
+        performCustomerAction,
+        reconcileSessionState,
+        applyConversionState,
+        submitContactForm,
+        submitCallbackForm,
+        openCallbackForm,
+        closeCallbackForm,
+        mapCustomerActionError,
+        openCancelCallbackConfirm,
+        closeCancelCallbackConfirm,
+        transitionVoiceState,
+        selectRecordingMimeType,
+        extensionForMimeType,
+        cancelVoiceInteraction,
+        cleanupVoiceResources,
+        stopCurrentAudio,
+        stopListening,
+        processVoiceInput,
+        speakText,
+        replayLastReply,
+        handleMicClick,
+        resumeHandsFree,
     };
 }

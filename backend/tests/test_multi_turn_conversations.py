@@ -632,11 +632,11 @@ def test_lead_is_qualified_matched_and_taken_through_consent_and_callback(chat):
 
     chat.turn(
         sid,
-        "My name is Asha, number 9876543210. Please call me tomorrow at 10.",
-        tool("register_lead", {"customer_name": "Asha", "phone": "9876543210"}),
+        "My name is Asha, number 9876543210. You may save my contact details and please call me tomorrow at 10.",
+        tool("register_lead", {"customer_name": "Asha", "phone": "9876543210", "contact_storage_consent": True}),
         tool("record_consent", {"consent_type": "callback_contact", "granted": True}),
         tool("create_callback_request", {
-            "preferred_contact": "phone_call", "preferred_date": "2026-12-05",
+            "preferred_contact": "phone_call", "preferred_date": "2027-12-05",
             "preferred_time": "10:00", "reason": "Discuss the 2 BHK",
         }),
         say("Your callback is booked."),
@@ -657,7 +657,7 @@ def test_lead_is_qualified_matched_and_taken_through_consent_and_callback(chat):
         sid,
         "Please call me tomorrow at 10",
         tool("create_callback_request", {
-            "preferred_contact": "phone_call", "preferred_date": "2026-12-05",
+            "preferred_contact": "phone_call", "preferred_date": "2027-12-05",
             "preferred_time": "10:00", "reason": "Discuss the 2 BHK",
         }),
         say("That callback is already booked."),
@@ -769,12 +769,12 @@ def _two_customers(chat):
     a = chat.new_session()
     chat.turn(
         a,
-        "I'm Asha, 9876543210. 3 BHK in Bengaluru, call me tomorrow at 10",
+        "I'm Asha, 9876543210. 3 BHK in Bengaluru, you may save my contact details and call me tomorrow at 10",
         tool("update_customer_requirements", {"location": "Bengaluru", "configuration": "3 BHK", "budget_max": "12000000"}),
-        tool("register_lead", {"customer_name": "Asha Rao", "phone": "9876543210"}),
+        tool("register_lead", {"customer_name": "Asha Rao", "phone": "9876543210", "contact_storage_consent": True}),
         tool("record_consent", {"consent_type": "callback_contact", "granted": True}),
         tool("create_callback_request", {
-            "preferred_contact": "phone_call", "preferred_date": "2026-12-05",
+            "preferred_contact": "phone_call", "preferred_date": "2027-12-05",
             "preferred_time": "10:00", "reason": "Asha wants a visit",
         }),
         say("Booked."),
@@ -809,7 +809,7 @@ def test_lead_consent_and_callback_do_not_carry_over(chat):
     r = chat.turn(
         b, "Please call me",
         tool("create_callback_request", {
-            "preferred_contact": "phone_call", "preferred_date": "2026-12-06",
+            "preferred_contact": "phone_call", "preferred_date": "2027-12-06",
             "preferred_time": "11:00", "reason": "x",
         }),
         say("I need your details first."),
@@ -820,20 +820,20 @@ def test_lead_consent_and_callback_do_not_carry_over(chat):
         from backend.models import CallbackRequest, ConsentRecord, Lead
         assert db.query(Lead).count() == 1
         assert db.query(CallbackRequest).count() == 1
-        assert db.query(ConsentRecord).count() == 1
+        assert db.query(ConsentRecord).filter_by(consent_type="callback_contact").count() == 1
 
 
 def test_a_second_customers_consent_does_not_authorise_the_first_customers_callback(chat):
     a, b = _two_customers(chat)
     chat.turn(
-        b, "I'm Ravi, 9123456780",
-        tool("register_lead", {"customer_name": "Ravi", "phone": "9123456780"}),
+        b, "I'm Ravi, 9123456780, you may save my contact details",
+        tool("register_lead", {"customer_name": "Ravi", "phone": "9123456780", "contact_storage_consent": True}),
         say("Thanks Ravi."),
     )
     chat.turn(
         b, "Call me",
         tool("create_callback_request", {
-            "preferred_contact": "phone_call", "preferred_date": "2026-12-06",
+            "preferred_contact": "phone_call", "preferred_date": "2027-12-06",
             "preferred_time": "11:00", "reason": "x",
         }),
         say("I need your permission first."),
@@ -846,10 +846,10 @@ def test_revoking_consent_in_one_session_does_not_touch_another(chat):
 
     a, b = _two_customers(chat)
     chat.turn(
-        b, "I'm Ravi", tool("register_lead", {"phone": "9123456780"}),
+        b, "I'm Ravi, you may save my contact details and please call me back", tool("register_lead", {"phone": "9123456780", "contact_storage_consent": True}),
         tool("record_consent", {"consent_type": "callback_contact", "granted": True}),
         tool("create_callback_request", {
-            "preferred_contact": "email", "preferred_date": "2026-12-06",
+            "preferred_contact": "email", "preferred_date": "2027-12-06",
             "preferred_time": "11:00", "reason": "Ravi",
         }),
         say("Booked."),

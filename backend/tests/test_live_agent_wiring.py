@@ -481,7 +481,7 @@ async def test_live_search_returns_labelled_live_results(dbsession, conversation
     assert data["credits"]["used_in_conversation"] == 1
     assert data["credits"]["remaining"] == 2
     assert SECRET not in json.dumps(data, default=str)
-    assert result.reply == "Done."
+    assert "94869686" in result.reply and "93832692" in result.reply
 
 
 @pytest.mark.asyncio
@@ -713,7 +713,7 @@ async def test_model_rate_limit_after_live_search_keeps_the_result_and_one_credi
         dbsession, conversation,
         [tool_turn(live_call()), GroqRateLimitError("slow", retry_after="11"), final("Here you go.")],
     )
-    assert result.reply == "Here you go."
+    assert "No live listings matched your current criteria." in result.reply
     assert len(mock.calls) == 1  # no second API.SH request
     assert waited == [11.5]
     assert SqlCreditLedger(dbsession).used(str(conversation.conversation_id)) == 1

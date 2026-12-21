@@ -175,8 +175,8 @@ def test_scenario_4_lead_is_created_linked_and_gets_the_requirements(chat):
               tool("update_customer_requirements",
                    {"location": "Bengaluru", "configuration": "3 BHK", "budget_max": "12000000"}),
               say("Noted."))
-    chat.turn(sid, "I'm Ravi, 9812345678",
-              tool("register_lead", {"customer_name": "Ravi", "phone": "9812345678"}),
+    chat.turn(sid, "I'm Ravi, 9812345678, you may save my contact details",
+              tool("register_lead", {"customer_name": "Ravi", "phone": "9812345678", "contact_storage_consent": True}),
               say("Thanks Ravi."))
 
     with chat.session_factory() as db:
@@ -195,14 +195,14 @@ def test_scenario_4_lead_is_created_linked_and_gets_the_requirements(chat):
 
 def test_scenario_5_callback_only_after_valid_consent(chat):
     sid = chat.new_session()
-    chat.turn(sid, "Register me: Meera 9000000001",
-              tool("register_lead", {"customer_name": "Meera", "phone": "9000000001"}),
+    chat.turn(sid, "Register me: Meera 9000000001, you may save my contact details",
+              tool("register_lead", {"customer_name": "Meera", "phone": "9000000001", "contact_storage_consent": True}),
               say("Registered."))
 
     # Asking for a callback before consent is refused.
     chat.turn(sid, "Call me tomorrow at 10",
               tool("create_callback_request", {
-                  "preferred_contact": "phone_call", "preferred_date": "2026-12-05",
+                  "preferred_contact": "phone_call", "preferred_date": "2027-12-05",
                   "preferred_time": "10:00", "reason": "Discuss options"}),
               say("I need your permission first."))
     assert chat.tool_payloads(key="callback_consent_required")[0]["error"] == "callback_consent_required"
@@ -213,11 +213,11 @@ def test_scenario_5_callback_only_after_valid_consent(chat):
     chat.turn(sid, "Yes, you may call me",
               tool("record_consent", {"consent_type": "callback_contact", "granted": True}),
               tool("create_callback_request", {
-                  "preferred_contact": "phone_call", "preferred_date": "2026-12-05",
+                  "preferred_contact": "phone_call", "preferred_date": "2027-12-05",
                   "preferred_time": "10:00", "reason": "Discuss options"}),
               say("Booked."))
     with chat.session_factory() as db:
-        consent = db.query(ConsentRecord).one()
+        consent = db.query(ConsentRecord).filter_by(consent_type="callback_contact").one()
         assert consent.granted is True
         assert db.query(CallbackRequest).one().status == "Pending"
 
@@ -350,18 +350,18 @@ def test_scenario_7d_live_listing_failure_never_falls_back_to_demo(chat, monkeyp
 
 def test_scenario_8_refused_consent_blocks_the_callback(chat):
     sid = chat.new_session()
-    chat.turn(sid, "I'm Dev, 9000000002",
-              tool("register_lead", {"customer_name": "Dev", "phone": "9000000002"}),
+    chat.turn(sid, "I'm Dev, 9000000002, you may save my contact details",
+              tool("register_lead", {"customer_name": "Dev", "phone": "9000000002", "contact_storage_consent": True}),
               say("Thanks Dev."))
     chat.turn(sid, "No, please don't call me",
               tool("record_consent", {"consent_type": "callback_contact", "granted": False}),
               tool("create_callback_request", {
-                  "preferred_contact": "phone_call", "preferred_date": "2026-12-05",
+                  "preferred_contact": "phone_call", "preferred_date": "2027-12-05",
                   "preferred_time": "10:00", "reason": "x"}),
               say("Understood, I will not arrange a call."))
 
     with chat.session_factory() as db:
-        assert db.query(ConsentRecord).one().granted is False
+        assert db.query(ConsentRecord).filter_by(consent_type="callback_contact").one().granted is False
         assert db.query(CallbackRequest).count() == 0
     assert chat.tool_payloads(key="callback_consent_required")[0]["error"] == "callback_consent_required"
 

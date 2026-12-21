@@ -135,9 +135,12 @@ def evaluate(prop: Property, req: Dict[str, Any]) -> MatchResult:
     if req.get("property_type"):
         want = req["property_type"]
         have = prop.property_type
+        flat_apt = {"flat", "apartment"}
         if not have:
             criteria.append(Criterion("property_type", want, None, "unknown", UNKNOWN_CREDIT))
-        elif have.strip().lower() == want.strip().lower():
+        elif have.strip().lower() == want.strip().lower() or (
+            have.strip().lower() in flat_apt and want.strip().lower() in flat_apt
+        ):
             criteria.append(Criterion("property_type", want, have, "match", 1.0))
         else:
             criteria.append(Criterion("property_type", want, have, "mismatch", 0.0))

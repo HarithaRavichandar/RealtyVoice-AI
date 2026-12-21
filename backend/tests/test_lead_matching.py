@@ -222,7 +222,7 @@ def test_tool_returns_scored_items_with_criteria_and_the_requirements_used(dbses
 def test_tool_saves_matches_for_a_registered_lead(dbsession, convo, stock):
     execute_tool(dbsession, "update_customer_requirements", {"location": "Bengaluru", "configuration": "2 BHK"},
                  conversation_id=convo.conversation_id)
-    execute_tool(dbsession, "register_lead", {"phone": "9876543210"}, conversation_id=convo.conversation_id)
+    execute_tool(dbsession, "register_lead", {"phone": "9876543210", "contact_storage_consent": True}, conversation_id=convo.conversation_id)
 
     r = recommend(dbsession, convo)
 
@@ -251,11 +251,11 @@ def test_matches_are_linked_when_the_lead_registers_after_the_recommendation(dbs
     assert recommend(dbsession, convo)["total"] > 0
     assert dbsession.query(LeadPropertyMatch).count() == 0
 
-    execute_tool(dbsession, "register_lead", {"phone": "9876543210"}, conversation_id=convo.conversation_id)
+    execute_tool(dbsession, "register_lead", {"phone": "9876543210", "contact_storage_consent": True}, conversation_id=convo.conversation_id)
 
     assert dbsession.query(LeadPropertyMatch).filter_by(lead_id=convo.lead_id).count() > 0
 
 
 def test_registering_with_no_requirements_stores_no_matches(dbsession, convo):
-    execute_tool(dbsession, "register_lead", {"phone": "9876543210"}, conversation_id=convo.conversation_id)
+    execute_tool(dbsession, "register_lead", {"phone": "9876543210", "contact_storage_consent": True}, conversation_id=convo.conversation_id)
     assert dbsession.query(LeadPropertyMatch).count() == 0

@@ -30,6 +30,12 @@ from .location_normalizer import location_variants, resolve_locations
 from ..database import SessionLocal
 
 
+_PROPERTY_TYPE_ALIASES = {
+    "flat": ("flat", "apartment"),
+    "apartment": ("flat", "apartment"),
+}
+
+
 class PropertySearchService:
     """Search service for ``Property`` records.
 
@@ -91,6 +97,7 @@ class PropertySearchService:
         sort: str = "price_asc",
         limit: int = 20,
         offset: int = 0,
+        alias_property_types: bool = False,
     ) -> Tuple[int, List[Property]]:
         """Perform a property search.
 
@@ -136,7 +143,15 @@ class PropertySearchService:
 
             # ----- property_type -----
             if property_type:
-                stmt = stmt.where(Property.property_type.ilike(property_type))
+                norm_type = property_type.strip().lower()
+                if alias_property_types and norm_type in _PROPERTY_TYPE_ALIASES:
+                    stmt = stmt.where(
+                        func.lower(Property.property_type).in_(
+                            _PROPERTY_TYPE_ALIASES[norm_type]
+                        )
+                    )
+                else:
+                    stmt = stmt.where(Property.property_type.ilike(property_type))
 
             # ----- configuration (BHK) -----
             if configuration:

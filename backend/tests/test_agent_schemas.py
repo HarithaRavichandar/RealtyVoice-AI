@@ -1,4 +1,4 @@
-﻿import pytest
+import pytest
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -130,7 +130,14 @@ def test_property_source_metadata_is_preserved_in_agent_response():
 
 
 def test_agent_response_schema_fields_remain_unchanged():
-    expected_fields = {
+    from backend.orchestrator.schemas import (
+        CustomerConversionState,
+        CustomerRequirements,
+        ProviderCoverageSummary,
+        SearchOutcomeInfo,
+    )
+
+    original_fields = {
         "session_id",
         "turn_id",
         "reply",
@@ -142,8 +149,50 @@ def test_agent_response_schema_fields_remain_unchanged():
         "match_summaries",
         "next_action",
     }
+    additive_fields = {
+        "search_outcome",
+        "provider_coverage",
+        "conversion_state",
+    }
+    expected_fields = original_fields | additive_fields
 
     assert set(AgentResponse.model_fields.keys()) == expected_fields
+
+    # Verify required vs optional/default behavior for original fields
+    minimal = AgentResponse(
+        session_id="sess-schema-check",
+        turn_id=1,
+        reply="Hello",
+        intent="general_question",
+        next_action=NextAction(action="await_user"),
+    )
+    assert minimal.spoken_reply == ""
+    assert isinstance(minimal.requirements, CustomerRequirements)
+    assert minimal.matched_properties == []
+    assert minimal.live_listings == []
+    assert minimal.match_summaries == {}
+
+    # Verify intentional additive fields and their defaults/types
+    assert isinstance(minimal.search_outcome, SearchOutcomeInfo)
+    assert minimal.provider_coverage is None
+    assert minimal.conversion_state is None
+    assert not AgentResponse.model_fields["search_outcome"].is_required()
+    assert not AgentResponse.model_fields["provider_coverage"].is_required()
+    assert not AgentResponse.model_fields["conversion_state"].is_required()
+
+    with_additive = AgentResponse(
+        session_id="sess-schema-check",
+        turn_id=2,
+        reply="Found options",
+        intent="property_search",
+        next_action=NextAction(action="show_properties"),
+        search_outcome=SearchOutcomeInfo(status="ok"),
+        provider_coverage=ProviderCoverageSummary(partial=False),
+        conversion_state=CustomerConversionState(),
+    )
+    assert isinstance(with_additive.search_outcome, SearchOutcomeInfo)
+    assert isinstance(with_additive.provider_coverage, ProviderCoverageSummary)
+    assert isinstance(with_additive.conversion_state, CustomerConversionState)
 
 
 def test_system_prompt_contains_property_transparency_rules():

@@ -20,7 +20,7 @@ def convo(dbsession):
     c = Conversation(channel="browser_text", external_session_id="cb1", temp_requirements=None)
     dbsession.add(c)
     dbsession.flush()
-    execute_tool(dbsession, "register_lead", {"phone": "9876543210"}, conversation_id=c.conversation_id)
+    execute_tool(dbsession, "register_lead", {"phone": "9876543210", "contact_storage_consent": True}, conversation_id=c.conversation_id)
     execute_tool(dbsession, "record_consent", {"consent_type": "callback_contact", "granted": True},
                  conversation_id=c.conversation_id)
     return c

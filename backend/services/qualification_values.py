@@ -83,3 +83,32 @@ def normalize_visit_readiness(value: Optional[str]) -> Optional[str]:
 
 def normalize_contact_preference(value: Optional[str]) -> Optional[str]:
     return _normalize("contact_preference", value)
+
+
+def validate_contact_preference_consistency(
+    contact_preference: Optional[str],
+    phone: Optional[str],
+    email: Optional[str],
+) -> Optional[str]:
+    """Validate that the selected contact preference has a usable matching contact.
+
+    Returns an error message string if inconsistent/unsupported, or None if valid.
+    Masked values containing '*' are treated as unusable.
+    """
+    if contact_preference is None:
+        return None
+    if not isinstance(contact_preference, str) or not contact_preference.strip():
+        return None
+    try:
+        canonical = normalize_contact_preference(contact_preference)
+    except ValueError:
+        return "Please select a supported contact preference (phone, email, whatsapp, or sms)."
+
+    usable_phone = bool(phone and isinstance(phone, str) and phone.strip() and "*" not in phone)
+    usable_email = bool(email and isinstance(email, str) and email.strip() and "*" not in email)
+
+    if canonical in ("phone_call", "whatsapp", "sms") and not usable_phone:
+        return "Please provide a valid phone number for your selected contact method."
+    if canonical == "email" and not usable_email:
+        return "Please provide a valid email address for your selected contact method."
+    return None

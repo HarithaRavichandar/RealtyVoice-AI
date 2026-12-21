@@ -222,11 +222,20 @@ MAGICBRICKS_BASE_URL = os.getenv(
 NOBROKER_BASE_URL = os.getenv(
     "NOBROKER_BASE_URL", "https://api.api.sh/nobroker/v1"
 ).rstrip("/")
-# Square Yards is relayed by Scrappa, with its own key.
+# Square Yards and Housing.com are relayed by Scrappa, with a shared key.
 SCRAPPA_API_KEY = os.getenv("SCRAPPA_API_KEY", "").strip()
 SQUAREYARDS_BASE_URL = os.getenv(
     "SQUAREYARDS_BASE_URL", "https://scrappa.co/api/squareyards/v1"
 ).rstrip("/")
+HOUSING_BASE_URL = os.getenv(
+    "HOUSING_BASE_URL", "https://scrappa.co/api/housing-com"
+).rstrip("/")
+SQUAREYARDS_LOCALITY_CACHE_TTL_SECONDS = _non_negative_int_env(
+    "SQUAREYARDS_LOCALITY_CACHE_TTL_SECONDS", 86400
+)
+SQUAREYARDS_LOCALITY_NEGATIVE_TTL_SECONDS = _non_negative_int_env(
+    "SQUAREYARDS_LOCALITY_NEGATIVE_TTL_SECONDS", 3600
+)
 # Credits one provider may use per UTC day across all conversations (0 = no
 # daily limit). A provider at its limit is skipped, not queried.
 PROVIDER_DAILY_CREDIT_LIMIT = _non_negative_int_env("PROVIDER_DAILY_CREDIT_LIMIT", 0)
@@ -276,6 +285,9 @@ __all__ = [
     "NOBROKER_BASE_URL",
     "SCRAPPA_API_KEY",
     "SQUAREYARDS_BASE_URL",
+    "HOUSING_BASE_URL",
+    "SQUAREYARDS_LOCALITY_CACHE_TTL_SECONDS",
+    "SQUAREYARDS_LOCALITY_NEGATIVE_TTL_SECONDS",
     "PROVIDER_DAILY_CREDIT_LIMIT",
     "PROVIDER_MAX_CONCURRENCY",
     "LLM_RATE_LIMIT_MAX_RETRIES",

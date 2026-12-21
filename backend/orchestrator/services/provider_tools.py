@@ -2,85 +2,60 @@
 """Convert registered backend tools into provider-independent definitions."""
 
 from backend.orchestrator.providers.base import ToolDefinition
+from ..tools.schemas import SearchPropertiesModelInput
 from .tool_registry import TOOL_REGISTRY
 
 
 TOOL_DESCRIPTIONS = {
     "search_properties": (
-        "Search the SAMPLE (demonstration) property dataset. Use this ONLY "
-        "when the customer explicitly asks for sample or demonstration "
-        "properties; ordinary property searches use search_live_properties. "
-        "Takes the customer's location, property type, configuration, "
-        "budget range (min_budget and/or max_budget), possession date, and "
-        "availability ('Ready to Move' or 'Under Construction')."
+        "Search the SAMPLE property dataset ONLY when the customer explicitly "
+        "asks for sample data or in demo mode (by location, property_type, "
+        "configuration, budget range, possession_before, and availability). "
+        "Explicit non-exploratory criteria are saved automatically; set "
+        "exploratory=true for temporary checks."
     ),
     "search_live_properties": (
-        "Search LIVE property listings (fetched on request from the "
-        "configured live data providers). This is the default tool for every "
-        "property search: use it whenever the customer wants to find, "
-        "discover, compare or get suggestions for properties, even if they "
-        "do not say 'live' or name a portal. Do not use it for general "
-        "questions such as loans, RERA or the buying process. A location is "
-        "required. Each call uses credits from a small per-conversation "
-        "allowance, so make one call per customer request and never call it "
-        "speculatively. Results must always be labelled with their source. "
-        "Put a bedroom count such as '2 BHK' in configuration and a kind "
-        "such as apartment or villa in property_type."
+        "The default tool for every property search across configured portals, "
+        "even if they do not say 'live' (location required; put BHK in "
+        "configuration and kind in property_type). Uses per-conversation "
+        "credits; call once per request, never for general questions, and "
+        "label each listing with its source."
     ),
     "get_property_details": (
-        "Retrieve the full details of a specific property using its "
-        "property ID. Use this when the customer asks about a listed property "
-        "from the demo dataset. It does not work for live listings."
+        "Get full details of one demo dataset property by property_id "
+        "(does not work for live listings)."
     ),
     "update_customer_requirements": (
-        "Save or update the customer's explicitly stated property "
-        "requirements, such as budget, location, property type, "
-        "configuration, possession date, or availability, and the "
-        "customer's qualification details: purchase_timeline "
-        "(immediate, within_3_months, within_6_months, within_12_months, "
-        "later, exploring), visit_readiness (ready_to_visit, considering, "
-        "not_ready) and contact_preference (phone_call, whatsapp, sms, "
-        "email). Save these only when the customer has said them. To remove a "
-        "requirement the customer has withdrawn, pass that field as null. "
-        "The budget minimum cannot exceed the maximum."
+        "Save explicitly stated customer requirements (location, budget_min, "
+        "budget_max, property_type, configuration, possession_before, "
+        "availability) and qualification fields (purchase_timeline, "
+        "visit_readiness, contact_preference). Call this immediately whenever "
+        "the customer states or updates any personal preference, even if only "
+        "partial criteria (such as location or property_type) are given before "
+        "asking follow-up questions. Pass null to clear a withdrawn field."
     ),
     "create_callback_request": (
-        "Create a callback request using the customer's preferred "
-        "contact method, date, time, and reason. Only use this when "
-        "the customer has explicitly requested a callback. A lead "
-        "must be registered and callback_contact consent must be "
-        "recorded before calling this tool."
+        "Schedule a callback (preferred_contact, date, time, reason) after a "
+        "lead is registered and callback_contact consent is granted."
     ),
     "register_lead": (
-        "Register the customer as a lead by saving their contact "
-        "information (name, phone, or email). Call this when the "
-        "customer provides their contact details, typically during "
-        "a callback request flow. At least one contact field is required. "
-        "If a lead is already registered for this conversation, "
-        "this tool updates the existing lead."
+        "Register or update a lead with customer contact details (name, "
+        "phone, or email; at least one required). Requires explicit customer "
+        "permission to store contact details (pass contact_storage_consent=true "
+        "only after the customer explicitly agrees, or record contact_storage "
+        "consent first)."
     ),
     "record_consent": (
-        "Record the customer's explicit consent or refusal for a "
-        "specific purpose. The agent must clearly ask the customer "
-        "for permission before calling this tool. Required consent "
-        "types: 'callback_contact' before creating a callback request, "
-        "'contact_storage' before storing contact information."
+        "Record explicit customer consent or refusal ('contact_storage', "
+        "'callback_contact', or 'marketing_communications') after asking permission."
     ),
     "recommend_properties": (
-        "Rank properties against ALL of the customer's saved requirements "
-        "(location, budget range, configuration, property type, possession, "
-        "availability) and return the best matches with a 0-100 match score "
-        "and a per-criterion explanation. Use this when the customer asks "
-        "what you recommend or which properties suit them best; use "
-        "search_properties for a plain filtered listing."
+        "Rank demo dataset properties against all saved requirements with "
+        "0-100 match scores and criterion explanations."
     ),
     "nearby_amenities": (
-        "Find nearby amenities and points of interest around a "
-        "location. Use this when the customer asks about hospitals, "
-        "schools, metro stations, parks, restaurants, or other "
-        "facilities near a property or area. Provide the location "
-        "name (e.g. 'Whitefield, Bengaluru') and optionally specify "
-        "which categories to search for."
+        "Find nearby hospitals, schools, metro, parks, or restaurants around "
+        "a location (e.g. 'Whitefield, Bengaluru')."
     ),
 }
 
@@ -91,11 +66,16 @@ def get_provider_tool_definitions() -> list[ToolDefinition]:
     definitions = []
 
     for name, tool_info in TOOL_REGISTRY.items():
+        schema_cls = (
+            SearchPropertiesModelInput
+            if name == "search_properties"
+            else tool_info.input_schema
+        )
         definitions.append(
             ToolDefinition(
                 name=name,
                 description=TOOL_DESCRIPTIONS[name],
-                parameters=tool_info.input_schema.model_json_schema(),
+                parameters=schema_cls.model_json_schema(),
             )
         )
 

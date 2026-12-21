@@ -23,8 +23,8 @@ from .credits import CreditLedger, CreditPolicy
 from .dedup import DuplicateGroup, group_across_sources
 from .models import Inventory, NormalizedProperty, SearchCriteria
 from .provider_registry import PROVIDER_SPECS
-from .result_cache import LiveResultCache
-from .service import FAILED, InventoryOutcome, InventorySearchService
+from .result_cache import LiveResultCache, cache_key
+from .service import CREDIT_LIMIT_REACHED, FAILED, InventoryOutcome, InventorySearchService
 from .usage import USAGE, ProviderUsageTracker
 
 logger = logging.getLogger(__name__)
@@ -201,6 +201,59 @@ class MultiProviderSearch:
         self._daily_limit = daily_credit_limit
         self._timeout = timeout_seconds
 
+    def _estimate_provider_cost(self, key: str, provider: PropertyProvider, criteria: SearchCriteria) -> int:
+        """Estimate worst-case live credits needed for one provider call."""
+        if not getattr(provider, "is_live", True):
+            return 0
+        if self._cache is not None and self._cache.enabled:
+            if self._cache.get(cache_key(provider.source_name, criteria)) is not None:
+                return 0
+        loc_cache = getattr(provider, "_locality_cache", None)
+        if loc_cache is not None:
+            from .apish_provider import split_location
+            from .portal_adapters import LocalityCache
+
+            city, locality = split_location(criteria.location)
+            if city and locality:
+                portal = getattr(provider, "portal", "")
+                if portal == "housing":
+                    out_city = provider._outgoing_city(city)
+                    hit, val = loc_cache.get(
+                        LocalityCache.make_key(out_city, locality, "buy", provider="housing")
+                    )
+                    if hit:
+                        return 1 if val else 0
+                    return 2
+                hit, _val = loc_cache.get(LocalityCache.make_key(city, locality, "buy"))
+                return 1 if hit else 2
+        return 1
+
+    def _plan_skipped_providers(
+        self,
+        conversation_key: str,
+        criteria: SearchCriteria,
+        skipped: Mapping[str, str],
+    ) -> Dict[str, str]:
+        """Deterministically assign insufficient-budget skips before concurrent dispatch."""
+        planned_skipped: Dict[str, str] = dict(skipped)
+        limit = self._policy.limit_per_conversation
+        used = self._ledger.used(conversation_key)
+        remaining = max(0, limit - used)
+
+        for key, provider in self._providers.items():
+            if key in planned_skipped:
+                continue
+            if self._daily_limit and self._usage.credits_today(key) >= self._daily_limit:
+                continue
+            cost = self._estimate_provider_cost(key, provider, criteria)
+            if cost <= 0:
+                continue
+            if cost > remaining:
+                planned_skipped[key] = CREDIT_LIMIT_REACHED
+            else:
+                remaining -= cost
+        return planned_skipped
+
     async def search(
         self,
         conversation_key: str,
@@ -210,7 +263,9 @@ class MultiProviderSearch:
         skipped_providers: Optional[Mapping[str, str]] = None,
     ) -> MultiOutcome:
         semaphore = asyncio.Semaphore(self._semaphore_size)
-        skipped = skipped_providers or {}
+        skipped = self._plan_skipped_providers(
+            conversation_key, criteria, skipped_providers or {}
+        )
         tasks = [
             asyncio.create_task(
                 self._one(
@@ -288,34 +343,8 @@ class MultiProviderSearch:
                     asyncio.wait_for(call, self._timeout) if self._timeout else call
                 )
             except asyncio.CancelledError:
-                if hasattr(self._ledger, "settle"):
-                    try:
-                        self._ledger.settle(
-                            conversation_key,
-                            provider.source_name,
-                            f"{request_id}:{key}",
-                            consumed=0,
-                            unconfirmed=1,
-                            outcome=FAILED,
-                            failure_kind="CancelledError",
-                        )
-                    except KeyError:
-                        pass
                 raise
             except Exception as exc:  # noqa: BLE001 - one provider must not sink the rest
-                if hasattr(self._ledger, "settle"):
-                    try:
-                        self._ledger.settle(
-                            conversation_key,
-                            provider.source_name,
-                            f"{request_id}:{key}",
-                            consumed=0,
-                            unconfirmed=1,
-                            outcome=FAILED,
-                            failure_kind=type(exc).__name__,
-                        )
-                    except KeyError:
-                        pass
                 logger.error("provider %s failed unexpectedly (%s)", key, type(exc).__name__)
                 self._usage.record(
                     key, conversation_key=conversation_key, request_id=f"{request_id}:{key}",

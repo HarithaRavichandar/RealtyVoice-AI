@@ -230,7 +230,10 @@ def suggest_locations(
             key = squash(part)
             if key:
                 candidates.setdefault(key, _display(part))
+    excluded_same = {wanted, *location_variants(query, groups)}
     for key in difflib.get_close_matches(wanted, list(candidates), n=limit, cutoff=cutoff):
+        if key in excluded_same:
+            continue
         suggestions.append(
             {
                 "location": candidates[key],

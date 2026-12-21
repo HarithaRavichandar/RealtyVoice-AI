@@ -33,12 +33,12 @@ def test_customer_can_see_one_more_page_once(chat, live_mode):  # noqa: F811
     sid = chat.new_session()
     args = {"location": "Whitefield", "configuration": "2 BHK"}
     chat.turn(sid, "Find a 2 BHK in Whitefield", tool("search_live_properties", args), say("One."))
-    chat.turn(sid, "show me more", tool("search_live_properties", {**args, "page": 2}), say("More."))
+    # Deterministic pre-Groq live pagination executes page 2 without calling Groq
+    chat.turn(sid, "show me more")
     assert [c.page for c in provider.calls] == [1, 2]
-    r = chat.turn(sid, "show me even more", tool("search_live_properties", {**args, "page": 2}),
-                  say("That is all I can show."))
+    r = chat.turn(sid, "show me even more")
     assert [c.page for c in provider.calls] == [1, 2]          # no third call
-    assert chat.tool_payloads(key="live_more_pages_limit")[0]["error"] == "live_more_pages_limit"
+    assert "only one extra" in r["reply"].lower() or "allowed" in r["reply"].lower()
 
 
 def test_page_two_without_a_first_search_is_refused_without_a_call(chat, live_mode):  # noqa: F811
@@ -53,15 +53,27 @@ def test_page_two_without_a_first_search_is_refused_without_a_call(chat, live_mo
 
 def test_extra_page_still_counts_against_the_conversation_credit_cap(chat, live_mode, monkeypatch):  # noqa: F811
     from backend import config
+    from backend.models import Conversation, Message as MessageModel
 
     provider = live_mode()
     monkeypatch.setattr(config, "LIVE_CREDITS_PER_CONVERSATION", 1)
+    monkeypatch.setattr(config, "LIVE_CACHE_TTL_SECONDS", 0)
     sid = chat.new_session()
     args = {"location": "Whitefield"}
     chat.turn(sid, "Find a flat in Whitefield", tool("search_live_properties", args), say("One."))
-    chat.turn(sid, "show me more", tool("search_live_properties", {**args, "page": 2}), say("Limit."))
+    chat.turn(sid, "show me more")
     assert [c.page for c in provider.calls] == [1]
-    assert chat.tool_payloads(key="live_credit_limit_reached")
+    with chat.session_factory() as db:
+        conv = db.query(Conversation).filter_by(external_session_id=sid).one()
+        rows = (
+            db.query(MessageModel.tool_result)
+            .filter(
+                MessageModel.conversation_id == conv.conversation_id,
+                MessageModel.tool_name == "search_live_properties",
+            )
+            .all()
+        )
+        assert any(isinstance(r, dict) and r.get("error") == "live_credit_limit_reached" for (r,) in rows)
 
 
 def test_price_display_is_formatted_in_code_and_raw_rupees_are_not_sent():
@@ -192,19 +204,19 @@ def test_show_more_is_forced_when_the_model_answers_without_searching(chat, live
     sid = chat.new_session()
     args = {"location": "Whitefield", "configuration": "2 BHK"}
     chat.turn(sid, "Find a 2 BHK in Whitefield", tool("search_live_properties", args), say("One."))
-    # The model first answers from memory; the backend makes it search page 2.
-    chat.turn(sid, "show me more", say("There are no more listings."),
-              tool("search_live_properties", {**args, "page": 2}), say("Here are more."))
+    # Deterministic pre-Groq pagination executes page 2 directly without relying on the model.
+    chat.turn(sid, "show me more")
     assert [c.page for c in provider.calls] == [1, 2]
 
 
-def test_show_more_never_ends_with_an_unsearched_claim(chat, live_mode):  # noqa: F811
-    from backend.orchestrator.services.agent_service import NO_MORE_RESULTS_REPLY
+def test_show_more_never_ends_with_an_unsearched_claim(chat, live_mode, monkeypatch):  # noqa: F811
+    from backend import config
 
     provider = live_mode()
+    monkeypatch.setattr(config, "LIVE_CREDITS_PER_CONVERSATION", 1)
     sid = chat.new_session()
     args = {"location": "Whitefield", "configuration": "2 BHK"}
     chat.turn(sid, "Find a 2 BHK in Whitefield", tool("search_live_properties", args), say("One."))
-    r = chat.turn(sid, "show me more", say("No more listings exist."), say("Credits are used up."))
+    r = chat.turn(sid, "show me more")
     assert [c.page for c in provider.calls] == [1]
-    assert r["reply"] == NO_MORE_RESULTS_REPLY
+    assert "credit" in r["reply"].lower() or "limit" in r["reply"].lower()

@@ -13,7 +13,7 @@ import re
 from datetime import date
 from decimal import Decimal
 from re import fullmatch
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import (
     BaseModel,
@@ -100,6 +100,52 @@ def _normalize_availability(value: Optional[str]) -> Optional[str]:
 # 1. SearchPropertiesRequest
 # ---------------------------------------------------------------------------
 
+DEFAULT_DEMO_PAGE_SIZE = 20
+MAX_DEMO_PAGE_SIZE = 50
+
+
+class SearchPropertiesModelInput(BaseModel):
+    """Model-facing parameters exposed to the LLM for search_properties.
+
+    Pagination offsets, page sizes, and internal requirement-sync flags are
+    owned by the backend and intentionally omitted from the model schema.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    location: Optional[str] = Field(default=None)
+    property_type: Optional[str] = Field(default=None)
+    configuration: Optional[str] = Field(default=None)
+    min_budget: Optional[Decimal] = Field(default=None, description="Lower price bound")
+    max_budget: Optional[Decimal] = Field(default=None, description="Upper price bound")
+    possession_before: Optional[date] = Field(default=None, description="Desired possession date")
+    availability: Optional[str] = Field(
+        default=None,
+        description=(
+            "Availability status the customer wants: 'Ready to Move' or "
+            "'Under Construction'. Phrases such as 'ready to move in' are "
+            "mapped automatically."
+        ),
+    )
+    sort: Literal["price_asc", "price_desc"] = Field(
+        default="price_asc",
+        description="Sort order: 'price_asc' or 'price_desc'.",
+    )
+    exploratory: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Set true only for temporary or exploratory searches so saved "
+            "customer requirements are not overwritten."
+        ),
+    )
+
+    _decimal = field_validator("min_budget", "max_budget", mode="before")(_ensure_decimal)
+    _no_ws_location = field_validator("location", mode="before")(_reject_whitespace)
+    _no_ws_availability = field_validator("availability", mode="before")(_normalize_availability)
+    _no_ws_property_type = field_validator("property_type", mode="before")(_reject_whitespace)
+    _no_ws_configuration = field_validator("configuration", mode="before")(_reject_whitespace)
+
+
 class SearchPropertiesRequest(BaseModel):
     """Parameters accepted by the search_properties tool.
 
@@ -135,6 +181,32 @@ class SearchPropertiesRequest(BaseModel):
             "'Under Construction'. Phrases such as 'ready to move in' are "
             "mapped automatically."
         ),
+    )
+    exploratory: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Set true only for temporary or exploratory searches so saved "
+            "customer requirements are not overwritten."
+        ),
+    )
+    offset: int = Field(
+        default=0,
+        ge=0,
+        description="Zero-based pagination offset.",
+    )
+    limit: int = Field(
+        default=DEFAULT_DEMO_PAGE_SIZE,
+        ge=1,
+        le=MAX_DEMO_PAGE_SIZE,
+        description="Maximum records per page (default 20).",
+    )
+    sort: Literal["price_asc", "price_desc"] = Field(
+        default="price_asc",
+        description="Sort order: 'price_asc' or 'price_desc'.",
+    )
+    skip_requirement_sync: Optional[bool] = Field(
+        default=None,
+        description="Internal continuation flag: suppress requirement sync.",
     )
 
     # Convert strings to Decimal before validation.
@@ -220,6 +292,13 @@ class SearchLivePropertiesRequest(BaseModel):
             "Leave at 1. Use 2 ONLY when the customer asks to see more results "
             "of the search just shown, with the same criteria. Allowed once per "
             "conversation and uses another credit."
+        ),
+    )
+    exploratory: bool = Field(
+        default=False,
+        description=(
+            "Set true ONLY for temporary or exploratory searches when the "
+            "customer asks not to change their saved preferences."
         ),
     )
 
@@ -463,6 +542,22 @@ class RegisterLeadRequest(BaseModel):
         default=None,
         description="Customer's email address",
     )
+    contact_storage_consent: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Set true ONLY after asking and receiving explicit customer permission "
+            "to store their contact details for this inquiry."
+        ),
+    )
+
+    @field_validator("contact_storage_consent", mode="before")
+    @classmethod
+    def _validate_strict_storage_consent(cls, value: Optional[bool]) -> Optional[bool]:
+        if value is None:
+            return None
+        if not isinstance(value, bool):
+            raise ValueError("contact_storage_consent must be a boolean (true or false)")
+        return value
 
     # Reject whitespace-only values.
     _name_ws = field_validator(
