@@ -44,11 +44,13 @@ const providerCoverageEl = document.getElementById("provider-coverage");
 const compareBar = document.getElementById("compare-bar");
 const compareStatusEl = document.getElementById("compare-status");
 const compareSelectedBtn = document.getElementById("compare-selected-btn");
+const compareTableBtn = document.getElementById("compare-table-btn");
 const clearCompareBtn = document.getElementById("clear-compare-btn");
 const paginationControls = document.getElementById("pagination-controls");
 const showMoreBtn = document.getElementById("show-more-btn");
 const paginationStatusEl = document.getElementById("pagination-status");
 
+const toggleSidebarBtn = document.getElementById("toggle-sidebar-btn");
 const newChatBtn = document.getElementById("new-chat-btn");
 const sessionBanner = document.getElementById("session-banner");
 const sessionBannerText = document.getElementById("session-banner-text");
@@ -56,6 +58,7 @@ const sessionRetryBtn = document.getElementById("session-retry-btn");
 const tabPropertiesCount = document.getElementById("tab-properties-count");
 
 const savedInterestsCountEl = document.getElementById("saved-interests-count");
+const callbackSavedBtn = document.getElementById("callback-saved-btn");
 const savedInterestsEmptyEl = document.getElementById("saved-interests-empty");
 const savedInterestsListEl = document.getElementById("saved-interests-list");
 const contactSummaryEl = document.getElementById("contact-summary");
@@ -87,8 +90,42 @@ const callbackHistoryEl = document.getElementById("callback-history");
 
 const micBtn = document.getElementById("mic-btn");
 const voiceStatusEl = document.getElementById("voice-status");
+const voiceVisualizerEl = document.getElementById("voice-visualizer");
 const voiceStatusTextEl = document.getElementById("voice-status-text");
 const voiceCancelBtn = document.getElementById("voice-cancel-btn");
+const comparisonModalEl = document.getElementById("comparison-modal");
+const comparisonModalBodyEl = document.getElementById("comparison-modal-body");
+const closeComparisonModalBtn = document.getElementById("close-comparison-modal-btn");
+const propertyDetailModalEl = document.getElementById("property-detail-modal");
+const propertyDetailModalBodyEl = document.getElementById("property-detail-modal-body");
+const closeDetailModalBtn = document.getElementById("close-detail-modal-btn");
+const appShell = document.getElementById("app-shell");
+const mobileMenuBtn = document.getElementById("mobile-menu-btn");
+const mobileDrawer = document.getElementById("mobile-drawer");
+const mobileDrawerClose = document.getElementById("mobile-drawer-close");
+const drawerNewChatBtn = document.getElementById("drawer-new-chat-btn");
+const homeNewChatBtn = document.getElementById("home-new-chat-btn");
+const heroMicBtn = document.getElementById("hero-mic-btn");
+const heroMicStatusEl = document.getElementById("hero-mic-status");
+const homeComposerForm = document.getElementById("home-composer-form");
+const homeMsgInput = document.getElementById("home-msg-input");
+const homeSendBtn = document.getElementById("home-send-btn");
+const recentlyViewedSection = document.getElementById("recently-viewed-section");
+const recentlyViewedList = document.getElementById("recently-viewed-list");
+const navPropertiesCount = document.getElementById("nav-properties-count");
+const navCompareCount = document.getElementById("nav-compare-count");
+const assistantViewPropertiesBtn = document.getElementById("assistant-view-properties-btn");
+const assistantResultsStrip = document.getElementById("assistant-results-strip");
+const compareViewEmpty = document.getElementById("compare-view-empty");
+const compareViewTableWrap = document.getElementById("compare-view-table-wrap");
+const compareAskAiBtn = document.getElementById("compare-ask-ai-btn");
+const requirementsGroupsEl = document.getElementById("requirements-groups");
+const mobileBottomMicBtn = document.getElementById("mobile-bottom-mic-btn");
+const propertiesEmptyTitleEl = document.getElementById("properties-empty-title");
+const propertiesEmptyDescEl = document.getElementById("properties-empty-desc");
+const propertiesStartSearchBtn = document.getElementById("properties-start-search-btn");
+const callbackEmptyStateEl = document.getElementById("callback-empty-state");
+const callbackEmptyRequestBtn = document.getElementById("callback-empty-request-btn");
 const playbackControls = document.getElementById("playback-controls");
 const playbackLabel = document.getElementById("playback-label");
 const pauseBtn = document.getElementById("pause-btn");
@@ -110,8 +147,12 @@ let activeBusyToken = 0;
 let consentButtonEntries = [];
 let interestButtonEntries = [];
 let callbackButtonEntries = [];
+let cardActionEntries = [];
 let pendingCancelCallback = null;
 let appInitialized = false;
+let activeView = "home";
+let recentlyViewed = [];
+let lastFocusedBeforeDrawer = null;
 
 const AGENT_TIMEOUT_MS = 45000;
 const MAX_TTS_SEGMENTS = 12;
@@ -216,6 +257,25 @@ const inrFormatter = new Intl.NumberFormat("en-IN", {
     maximumFractionDigits: 0
 });
 
+function formatIndianCurrency(value) {
+    if (value === null || value === undefined || value === "") return null;
+    const number = Number(value);
+    if (!Number.isFinite(number)) return String(value);
+    const abs = Math.abs(number);
+    const sign = number < 0 ? "-" : "";
+    if (abs >= 10_000_000) {
+        const cr = abs / 10_000_000;
+        const text = Number.isInteger(cr) ? String(cr) : String(Number(cr.toFixed(2)));
+        return `${sign}₹${text} Crore`;
+    }
+    if (abs >= 100_000) {
+        const lk = abs / 100_000;
+        const text = Number.isInteger(lk) ? String(lk) : String(Number(lk.toFixed(2)));
+        return `${sign}₹${text} Lakh`;
+    }
+    return inrFormatter.format(number);
+}
+
 function formatPrice(value) {
     return formatMoney(value, "INR");
 }
@@ -295,6 +355,12 @@ function updateSendButton() {
         const hasText = msgInput.value.trim().length > 0;
         sendBtn.disabled = busy || !sessionId || !hasText || voiceState === "listening";
     }
+    if (homeNewChatBtn) {
+        homeNewChatBtn.disabled = busy;
+    }
+    if (homeSendBtn && homeMsgInput) {
+        homeSendBtn.disabled = busy || !sessionId || voiceState === "listening";
+    }
     if (newChatBtn) {
         newChatBtn.disabled = busy;
     }
@@ -310,8 +376,19 @@ function updateSendButton() {
             selectedCompareKeys.size < MIN_COMPARE_ITEMS ||
             voiceState === "listening";
     }
+    if (compareTableBtn) {
+        compareTableBtn.disabled =
+            busy ||
+            !sessionId ||
+            !recommendationState.referenceable ||
+            selectedCompareKeys.size < MIN_COMPARE_ITEMS ||
+            voiceState === "listening";
+    }
     if (clearCompareBtn) {
         clearCompareBtn.disabled = busy || selectedCompareKeys.size === 0;
+    }
+    if (callbackSavedBtn) {
+        callbackSavedBtn.disabled = busy || !sessionId || voiceState === "listening";
     }
     if (saveContactBtn) {
         saveContactBtn.disabled = busy || !sessionId || voiceState === "listening";
@@ -331,6 +408,9 @@ function updateSendButton() {
     });
     callbackButtonEntries.forEach(({ btn }) => {
         btn.disabled = actionLocked;
+    });
+    cardActionEntries.forEach(({ el, canAct }) => {
+        el.disabled = !canAct || actionLocked;
     });
     if (keepCallbackBtn) {
         keepCallbackBtn.disabled = actionLocked;
@@ -833,6 +913,8 @@ function resetConversationUI() {
         emptyMessage: null
     };
     selectedCompareKeys.clear();
+    recentlyViewed = [];
+    renderRecentlyViewed();
     clearProperties();
     applyConversionState(emptyConversionState());
     if (contactFormEl && typeof contactFormEl.reset === "function") {
@@ -1016,15 +1098,48 @@ async function createConversationWithCheck() {
 // 8. REQUIREMENTS RENDERING
 // ==================================================
 
+function renderRequirementsGroups(entryMap = {}) {
+    if (!requirementsGroupsEl) return;
+    const groups = [
+        ["Location", [["Preferred Location", entryMap["Preferred Location"]]]],
+        ["Budget", [["Budget", entryMap["Budget"]]]],
+        ["Property type", [["Property Type", entryMap["Property Type"]]]],
+        ["Configuration", [["Configuration", entryMap["Configuration"]]]],
+        ["Furnishing", [["Furnishing", entryMap["Furnishing"]]]],
+        ["Area", [["Area", entryMap["Area"]]]],
+        ["Amenities", [["Amenities", entryMap["Amenities"]]]],
+        ["Purchase timeline", [["Purchase Timeline", entryMap["Purchase Timeline"]], ["Possession Before", entryMap["Possession Before"]]]],
+        ["Visit readiness", [["Visit Readiness", entryMap["Visit Readiness"]], ["Availability", entryMap["Availability"]]]]
+    ];
+    requirementsGroupsEl.replaceChildren();
+    groups.forEach(([groupTitle, items]) => {
+        const card = document.createElement("div");
+        card.className = "req-group-card";
+        card.appendChild(createTextElement("h3", "req-group-title", groupTitle));
+        const chips = document.createElement("div");
+        chips.className = "req-group-chips";
+        items.forEach(([k, v]) => {
+            const chip = document.createElement("div");
+            chip.className = hasValue(v) ? "req-chip" : "req-chip is-empty";
+            chip.appendChild(createTextElement("span", "req-chip-label", k));
+            chip.appendChild(createTextElement("span", "req-chip-value", hasValue(v) ? v : "Not specified"));
+            chips.appendChild(chip);
+        });
+        card.appendChild(chips);
+        requirementsGroupsEl.appendChild(card);
+    });
+    requirementsGroupsEl.hidden = false;
+}
+
 function clearRequirements() {
     if (requirementsList) {
         requirementsList.replaceChildren();
         requirementsList.hidden = true;
     }
-
     if (requirementsEmpty) {
-        requirementsEmpty.hidden = false;
+        requirementsEmpty.hidden = Boolean(requirementsGroupsEl);
     }
+    renderRequirementsGroups({});
 }
 
 function renderRequirements(requirements) {
@@ -1101,6 +1216,13 @@ function renderRequirements(requirements) {
     if (requirementsEmpty) {
         requirementsEmpty.hidden = true;
     }
+    const entryMap = Object.fromEntries(entries);
+    if (hasValue(requirements.furnishing)) entryMap["Furnishing"] = String(requirements.furnishing);
+    if (hasValue(requirements.area)) entryMap["Area"] = String(requirements.area);
+    if (hasValue(requirements.amenities)) {
+        entryMap["Amenities"] = Array.isArray(requirements.amenities) ? requirements.amenities.join(", ") : String(requirements.amenities);
+    }
+    renderRequirementsGroups(entryMap);
 }
 
 // ==================================================
@@ -1193,6 +1315,33 @@ function createMatchSection(match) {
             if (!entry || !hasValue(entry.filter)) return;
 
             const label = MATCH_FILTER_LABELS[entry.filter] || entry.filter;
+            if (entry.filter === "budget") {
+                const fmtToken = (raw) => {
+                    const num = Number(String(raw || "").replace(/,/g, "").trim());
+                    return Number.isFinite(num) && num > 0 ? formatIndianCurrency(num) : raw;
+                };
+                const reqText = String(entry.requested || "");
+                const actText = String(entry.actual || "");
+                const reqParts = reqText.split(/\s+to\s+/i);
+                let readableReq = reqText;
+                if (reqParts.length === 2) {
+                    const lo = reqParts[0].toLowerCase() === "any" ? null : fmtToken(reqParts[0]);
+                    const hi = reqParts[1].toLowerCase() === "any" ? null : fmtToken(reqParts[1]);
+                    if (!lo && hi) readableReq = `Up to ${hi}`;
+                    else if (lo && !hi) readableReq = `From ${lo}`;
+                    else if (lo && hi) readableReq = `${lo} to ${hi}`;
+                }
+                const actParts = actText.split("-");
+                const readableAct = actParts.map((p) => fmtToken(p)).join("–");
+                list.appendChild(
+                    createTextElement(
+                        "li",
+                        "match-item",
+                        `${label}: ${readableAct} (${readableReq})`
+                    )
+                );
+                return;
+            }
 
             list.appendChild(
                 createTextElement(
@@ -1334,12 +1483,20 @@ function appendCardActions(card, item, inventory, position, options = {}) {
     detailsBtn.type = "button";
     detailsBtn.setAttribute("aria-label", `View details for property ${position || ""}`.trim());
     detailsBtn.disabled = !canAct || busy;
+    if (!canAct) {
+        detailsBtn.title = "Details unavailable for non-referenceable results";
+    }
     detailsBtn.addEventListener("click", async () => {
         if (busy || !canAct) return;
+        recordRecentlyViewed(item, inventory);
+        if (inventory === "demo" && propertyDetailModalEl && propertyDetailModalBodyEl) {
+            openDemoPropertyDetailModal(item, options && options.match ? options.match : null, position);
+            return;
+        }
         const msg = buildDetailsMessage(item, inventory, position);
         if (!msg) return;
         const res = await sendMessage(msg);
-        if (res) switchMobilePanel("chat");
+        if (res) switchView("assistant");
     });
 
     const compareLabel = document.createElement("label");
@@ -1349,6 +1506,9 @@ function appendCardActions(card, item, inventory, position, options = {}) {
     checkbox.checked = Boolean(identity && selectedCompareKeys.has(identity));
     checkbox.disabled = !canAct || busy;
     checkbox.setAttribute("aria-label", `Select property ${position || ""} for comparison`.trim());
+    if (!canAct) {
+        compareLabel.title = "Comparison unavailable for non-referenceable results";
+    }
     if (checkbox.checked) {
         card.classList.add("is-selected");
     }
@@ -1357,6 +1517,7 @@ function appendCardActions(card, item, inventory, position, options = {}) {
     });
     compareLabel.append(checkbox, document.createTextNode("Compare"));
 
+    cardActionEntries.push({ el: detailsBtn, canAct }, { el: checkbox, canAct });
     actions.append(detailsBtn, compareLabel);
 
     if (inventory === "live") {
@@ -1419,117 +1580,179 @@ function appendCardActions(card, item, inventory, position, options = {}) {
     card.appendChild(actions);
 }
 
+function createPropertyMediaPlaceholder(imageUrl, label = "Property image", heartOpt = null) {
+    const media = document.createElement("div");
+    media.className = "property-media";
+    const safeImg = safeListingUrl(imageUrl);
+    if (safeImg) {
+        const img = document.createElement("img");
+        img.className = "property-media-img";
+        img.src = safeImg;
+        img.alt = label || "Property image";
+        img.loading = "lazy";
+        img.addEventListener("error", () => {
+            if (img.parentNode === media) {
+                const fallback = document.createElement("div");
+                fallback.className = "property-media-fallback";
+                fallback.setAttribute("aria-hidden", "true");
+                media.replaceChild(fallback, img);
+            }
+        });
+        media.appendChild(img);
+    } else {
+        const fallback = document.createElement("div");
+        fallback.className = "property-media-fallback";
+        fallback.setAttribute("aria-hidden", "true");
+        media.appendChild(fallback);
+    }
+    if (heartOpt && typeof heartOpt.onToggle === "function") {
+        const heartBtn = document.createElement("button");
+        heartBtn.type = "button";
+        heartBtn.className = heartOpt.saved ? "card-heart-btn is-saved" : "card-heart-btn";
+        heartBtn.disabled = Boolean(heartOpt.disabled);
+        heartBtn.setAttribute("aria-pressed", heartOpt.saved ? "true" : "false");
+        heartBtn.setAttribute("aria-label", heartOpt.saved ? "Remove from saved" : "Save property");
+        heartBtn.textContent = heartOpt.saved ? "♥" : "♡";
+        heartBtn.addEventListener("click", (e) => {
+            if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+            heartOpt.onToggle();
+        });
+        media.appendChild(heartBtn);
+    }
+    return media;
+}
+
+function formatPropertyCardTitle(property) {
+    if (hasValue(property && property.project_name)) {
+        return String(property.project_name).trim();
+    }
+    const cfg = hasValue(property && property.configuration) ? String(property.configuration).trim() : "";
+    const ptype = hasValue(property && property.property_type) ? String(property.property_type).trim() : "";
+    const loc = hasValue(property && property.location) ? String(property.location).trim() : "";
+    const typeLabel = ptype ? (ptype.toLowerCase() === "flat" ? "Apartment" : ptype) : "Property";
+    const head = [cfg, typeLabel].filter(Boolean).join(" ");
+    if (head && loc) return `${head} in ${loc}`;
+    if (head) return head;
+    return "Property Listing";
+}
+
+function openDemoPropertyDetailModal(property, match = null, position = null) {
+    if (!propertyDetailModalEl || !propertyDetailModalBodyEl || !property) return;
+    propertyDetailModalBodyEl.replaceChildren();
+    const titleText = formatPropertyCardTitle(property);
+    propertyDetailModalBodyEl.appendChild(createPropertyMediaPlaceholder(property.image_url, titleText));
+    propertyDetailModalBodyEl.appendChild(createTextElement("h4", "modal-property-title", titleText));
+
+    let provLabel = "Source / Verification Unknown";
+    if (property.is_synthetic === true) {
+        provLabel = "Synthetic Demo Record";
+    } else if (property.is_synthetic === false && hasValue(property.source_name)) {
+        provLabel = "Dataset Record — Not Live-Verified";
+    }
+    propertyDetailModalBodyEl.appendChild(createTextElement("span", "provenance-badge", provLabel));
+
+    const grid = document.createElement("dl");
+    grid.className = "detail-spec-grid";
+    const addSpec = (label, val) => {
+        if (!hasValue(val)) return;
+        grid.append(createTextElement("dt", "", label), createTextElement("dd", "", String(val)));
+    };
+    addSpec("Price", getPropertyPrice(property) || "Not recorded");
+    addSpec("Location", property.location);
+    addSpec("Property Type", property.property_type);
+    addSpec("Configuration", property.configuration);
+    addSpec("Area", property.area_text);
+    addSpec("Furnishing", property.furnishing);
+    addSpec("Bathrooms", property.bathrooms);
+    addSpec("Amenities", property.amenities);
+    addSpec("Nearby Locations", property.nearby_locations);
+    addSpec("Availability", property.availability_status || "Not recorded (unverified)");
+    addSpec("Possession", formatDate(property.possession_date) || "Not recorded");
+    addSpec("Listing Source", property.source_name || "Historical dataset");
+    addSpec("Property ID", property.property_id);
+    propertyDetailModalBodyEl.appendChild(grid);
+
+    if (hasValue(property.description)) {
+        const descBox = document.createElement("div");
+        descBox.className = "modal-description-box";
+        descBox.appendChild(createTextElement("strong", "", "Description"));
+        descBox.appendChild(createTextElement("p", "", String(property.description)));
+        propertyDetailModalBodyEl.appendChild(descBox);
+    }
+
+    const matchSection = createMatchSection(match);
+    if (matchSection) {
+        propertyDetailModalBodyEl.appendChild(matchSection);
+    }
+
+    propertyDetailModalBodyEl.appendChild(
+        createTextElement("p", "modal-limitation-note", "Historical record — current prices and availability have not been verified.")
+    );
+    propertyDetailModalEl.hidden = false;
+    if (closeDetailModalBtn && typeof closeDetailModalBtn.focus === "function") {
+        closeDetailModalBtn.focus();
+    }
+}
+
 function createPropertyCard(property, match, position = null, options = {}) {
     const card = document.createElement("article");
 
-    card.className = "property-card";
+    card.className = "property-card compact-property-card";
+    const titleText = formatPropertyCardTitle(property);
+    card.appendChild(createPropertyMediaPlaceholder(property && property.image_url, titleText));
 
-    // Header row with title and optional batch position.
     const headerRow = document.createElement("div");
     headerRow.className = "card-header-row";
-    const title = createTextElement(
-        "h4",
-        "property-title",
-        hasValue(property.project_name)
-            ? property.project_name
-            : "Property Listing"
-    );
-    headerRow.appendChild(title);
+    headerRow.appendChild(createTextElement("h4", "property-title", titleText));
     if (Number.isInteger(position) && position > 0) {
         headerRow.appendChild(createTextElement("span", "batch-position-pill", `#${position}`));
     }
     card.appendChild(headerRow);
 
-    // Property data provenance.
-    // A non-synthetic flag alone does not establish that a record
-    // is live or verified.
-    let provenanceLabel = "Source / Verification Unknown";
+    const rawPrice = getPropertyPrice(property);
+    const displayPrice = Number.isFinite(Number(property.listing_price))
+        ? formatIndianCurrency(property.listing_price)
+        : (Number.isFinite(Number(property.price_min)) && Number.isFinite(Number(property.price_max))
+            ? `${formatIndianCurrency(property.price_min)} – ${formatIndianCurrency(property.price_max)}`
+            : rawPrice);
+    if (hasValue(displayPrice)) {
+        card.appendChild(createTextElement("div", "card-price-hero", displayPrice));
+    }
 
+    let provenanceLabel = "Source / Verification Unknown";
     if (property.is_synthetic === true) {
         provenanceLabel = "Synthetic Demo Record";
-
-    } else if (
-        property.is_synthetic === false &&
-        hasValue(property.source_name)
-    ) {
+    } else if (property.is_synthetic === false && hasValue(property.source_name)) {
         provenanceLabel = "Dataset Record — Not Live-Verified";
     }
-
-    const provenanceBadge = createTextElement(
-        "span",
-        "provenance-badge",
-        provenanceLabel
-    );
-
-    card.appendChild(provenanceBadge);
-
-    // Basic property information.
+    const badgeRow = document.createElement("div");
+    badgeRow.className = "card-badge-row";
+    badgeRow.appendChild(createTextElement("span", "provenance-badge", provenanceLabel));
     if (hasValue(property.property_id)) {
-        appendPropertyField(card, "Property ID", property.property_id);
+        badgeRow.appendChild(createTextElement("span", "card-id-pill", `Property ID ${property.property_id}`));
     }
-    appendPropertyField(card, "Location", property.location);
-    appendPropertyField(card, "Property Type", property.property_type);
-    appendPropertyField(card, "Configuration", property.configuration);
+    card.appendChild(badgeRow);
 
-    // Price.
-    const price = getPropertyPrice(property);
-
-    if (hasValue(price)) {
-        appendPropertyField(card, "Price", price);
+    const summaryLine = [property.configuration, property.location, property.area_text, property.furnishing]
+        .filter(hasValue)
+        .join(" · ");
+    if (summaryLine) {
+        card.appendChild(createTextElement("p", "card-summary-meta", summaryLine));
     }
-
-    // Additional details.
-    appendPropertyField(card, "Furnishing", property.furnishing);
-    appendPropertyField(card, "Area", property.area_text);
-    appendPropertyField(
-        card,
-        "Possession Date",
-        formatDate(property.possession_date)
-    );
-
-    appendPropertyField(
-        card,
-        "Availability",
-        property.availability_status
-    );
-
-    appendPropertyField(
-        card,
-        "Amenities",
-        property.amenities
-    );
-
-    appendPropertyField(
-        card,
-        "Nearby Locations",
-        property.nearby_locations
-    );
-
-    appendPropertyField(
-        card,
-        "Description",
-        property.description
-    );
-
-    appendPropertyField(
-        card,
-        "Price Note",
-        property.price_note
-    );
-
-    appendPropertyField(
-        card,
-        "Source",
-        property.source_name
-    );
+    if (hasValue(property.price_note)) {
+        appendPropertyField(card, "Price Note", property.price_note);
+    }
 
     const matchSection = createMatchSection(match);
-
     if (matchSection) {
-        card.appendChild(matchSection);
+        const details = document.createElement("details");
+        details.className = "card-match-details";
+        details.appendChild(createTextElement("summary", "", "Why it matches"));
+        details.appendChild(matchSection);
+        card.appendChild(details);
     }
 
-    appendCardActions(card, property, "demo", position, options);
+    appendCardActions(card, property, "demo", position, { ...options, match });
 
     return card;
 }
@@ -1578,6 +1801,39 @@ function createLiveListingCard(listing, position = null, options = {}) {
 
     card.className = "property-card live-listing-card";
 
+    const canonSrc = hasValue(listing.canonical_source) ? String(listing.canonical_source).trim() : "";
+    const kind = hasValue(listing.listing_kind) ? String(listing.listing_kind).trim() : "";
+    const extId = hasValue(listing.listing_id) ? String(listing.listing_id).trim() : "";
+    const referenceable = options && options.referenceable !== false;
+    const hasTrustedIdentity = Boolean(canonSrc && kind && extId && referenceable);
+    const isSaved = Boolean(hasTrustedIdentity && isLiveListingInterested(canonSrc, kind, extId));
+    if (isSaved) {
+        card.classList.add("is-saved-interest");
+    }
+
+    card.appendChild(
+        createPropertyMediaPlaceholder(
+            listing && listing.image_url,
+            hasValue(listing && listing.title) ? listing.title : "Live listing",
+            hasTrustedIdentity
+                ? {
+                    saved: isSaved,
+                    disabled: busy,
+                    onToggle: async () => {
+                        if (busy) return;
+                        await performCustomerAction({
+                            action: isSaved ? "withdraw_interest" : "save_interest",
+                            source: canonSrc,
+                            listing_kind: kind,
+                            external_id: extId,
+                            position: isSaved ? undefined : position
+                        });
+                    }
+                }
+                : null
+        )
+    );
+
     const headerRow = document.createElement("div");
     headerRow.className = "card-header-row";
     headerRow.appendChild(
@@ -1593,7 +1849,9 @@ function createLiveListingCard(listing, position = null, options = {}) {
     card.appendChild(headerRow);
 
     // Live listings are a separate inventory from the demo records.
-    card.appendChild(
+    const badgeRow = document.createElement("div");
+    badgeRow.className = "card-badge-row";
+    badgeRow.appendChild(
         createTextElement(
             "span",
             "provenance-badge live-badge",
@@ -1602,6 +1860,10 @@ function createLiveListingCard(listing, position = null, options = {}) {
                 : "Live listing — availability not confirmed"
         )
     );
+    if (isSaved) {
+        badgeRow.appendChild(createTextElement("span", "saved-interest-badge", "Saved"));
+    }
+    card.appendChild(badgeRow);
 
     appendPropertyField(card, "Listing ID", listing.listing_id);
     appendPropertyField(card, "Listing Kind", listing.listing_kind);
@@ -1783,6 +2045,10 @@ async function performCustomerAction(payload) {
         setVoiceState("idle");
     }
 
+    if (sendMessage && activeView === "home") {
+        switchView("assistant");
+    }
+
     const requestGen = sessionGeneration;
     const myBusyToken = ++activeBusyToken;
     busy = true;
@@ -1876,6 +2142,14 @@ function applyConversionState(nextState) {
     renderConsentControls(conversionState.consents || {});
     renderCallbackSection(conversionState);
     syncOpenCallbackFormState();
+    if (recommendationState.inventory === "live" && recommendationState.liveListings.length > 0) {
+        renderProperties(
+            recommendationState.matchedProperties,
+            recommendationState.liveListings,
+            recommendationState.matchSummaries,
+            recommendationState
+        );
+    }
     if (pendingCancelCallback) {
         const currentCb = conversionState.open_callback;
         if (!currentCb || currentCb.callback_id !== pendingCancelCallback.callbackId || pendingCancelCallback.sessionId !== sessionId) {
@@ -1884,10 +2158,102 @@ function applyConversionState(nextState) {
     }
 }
 
+function findLiveListingForInterest(interest) {
+    if (!interest || !Array.isArray(recommendationState.liveListings)) return null;
+    const targetSrc = String(interest.source || "").trim();
+    const targetKind = String(interest.listing_kind || "").trim();
+    const targetId = String(interest.external_id || "").trim();
+    for (let idx = 0; idx < recommendationState.liveListings.length; idx += 1) {
+        const item = recommendationState.liveListings[idx];
+        if (!item || typeof item !== "object") continue;
+        const src = String(item.canonical_source || "").trim();
+        const kind = String(item.listing_kind || "").trim();
+        const extId = String(item.listing_id || "").trim();
+        if (src === targetSrc && kind === targetKind && extId === targetId) {
+            return { item, position: idx + 1 };
+        }
+    }
+    return null;
+}
+
+function closePropertyDetailModal() {
+    if (propertyDetailModalEl) propertyDetailModalEl.hidden = true;
+}
+
+function openSavedPropertyDetailModal(interest) {
+    if (!propertyDetailModalEl || !propertyDetailModalBodyEl || !interest) return;
+    const matched = findLiveListingForInterest(interest);
+    const live = matched ? matched.item : null;
+
+    propertyDetailModalBodyEl.replaceChildren();
+    propertyDetailModalBodyEl.appendChild(
+        createPropertyMediaPlaceholder(live && live.image_url, interest.title || "Saved Property")
+    );
+    propertyDetailModalBodyEl.appendChild(
+        createTextElement("h4", "modal-property-title", interest.title || "Live Listing")
+    );
+    propertyDetailModalBodyEl.appendChild(
+        createTextElement(
+            "span",
+            "provenance-badge live-badge",
+            interest.cached === true
+                ? "Live listing (cached) — availability not confirmed"
+                : "Live listing — availability not confirmed"
+        )
+    );
+
+    const grid = document.createElement("dl");
+    grid.className = "detail-spec-grid";
+    const addSpec = (label, val) => {
+        if (!hasValue(val)) return;
+        const dt = createTextElement("dt", "", label);
+        const dd = createTextElement("dd", "", String(val));
+        grid.append(dt, dd);
+    };
+    addSpec("Price", formatLivePrice(live || interest));
+    addSpec("Location", (live && [live.locality, live.city].filter(hasValue).join(", ")) || interest.location);
+    addSpec("Configuration", (live && formatLiveBedrooms(live)) || interest.configuration);
+    addSpec("Property Type", live && live.property_type_text);
+    addSpec("Area", live ? formatLiveArea(live) : null);
+    addSpec("Furnishing", live && live.furnishing);
+    addSpec("Possession", live && (hasValue(live.possession_text) ? live.possession_text : "Not stated"));
+    addSpec("Listing Source", interest.source_label || interest.source);
+    addSpec("Snapshot", hasValue(interest.fetched_at) ? formatDateTime(interest.fetched_at) : null);
+    propertyDetailModalBodyEl.appendChild(grid);
+
+    const href = safeListingUrl((live && live.url) || interest.url);
+    const actionsRow = document.createElement("div");
+    actionsRow.className = "modal-actions-row";
+    if (href) {
+        const link = createTextElement("a", "card-btn", "Open Original Listing");
+        link.href = href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        actionsRow.appendChild(link);
+    }
+    const cbBtn = createTextElement("button", "card-btn card-btn-primary", "Request Callback");
+    cbBtn.type = "button";
+    cbBtn.disabled = busy;
+    cbBtn.addEventListener("click", () => {
+        closePropertyDetailModal();
+        openCallbackForm({
+            mode: "request",
+            associationMode: "replace",
+            preselected: [{ source: interest.source, listing_kind: interest.listing_kind, external_id: interest.external_id }]
+        });
+    });
+    actionsRow.appendChild(cbBtn);
+    propertyDetailModalBodyEl.appendChild(actionsRow);
+    propertyDetailModalEl.hidden = false;
+}
+
 function renderSavedInterests(interests) {
     const list = Array.isArray(interests) ? interests : [];
     if (savedInterestsCountEl) {
         savedInterestsCountEl.textContent = String(list.length);
+    }
+    if (callbackSavedBtn) {
+        callbackSavedBtn.hidden = list.length < 2;
     }
     if (!savedInterestsListEl || !savedInterestsEmptyEl) return;
     interestButtonEntries = [];
@@ -1901,22 +2267,47 @@ function renderSavedInterests(interests) {
     savedInterestsListEl.hidden = false;
 
     list.forEach((it) => {
+        const matched = findLiveListingForInterest(it);
+        const live = matched ? matched.item : null;
         const li = document.createElement("li");
         li.className = "saved-interest-item";
-        li.appendChild(createTextElement("strong", "", it.title || "Live Listing"));
-        li.appendChild(createTextElement("span", "", `Provider: ${it.source_label || it.source}`));
-        const priceText = formatLivePrice(it);
-        li.appendChild(createTextElement("span", "", `Price: ${priceText}`));
-        if (hasValue(it.location)) li.appendChild(createTextElement("span", "", `Location: ${it.location}`));
-        if (hasValue(it.configuration)) li.appendChild(createTextElement("span", "", `Config: ${it.configuration}`));
-        if (hasValue(it.fetched_at)) li.appendChild(createTextElement("span", "", `Snapshot: ${formatDateTime(it.fetched_at)}`));
-        if (it.cached === true) li.appendChild(createTextElement("span", "", "Cached snapshot"));
-        li.appendChild(createTextElement("span", "", "Availability not confirmed"));
+        li.appendChild(createPropertyMediaPlaceholder(live && live.image_url, it.title || "Saved property"));
+        li.appendChild(createTextElement("strong", "saved-interest-title", it.title || "Live Listing"));
+
+        const metaList = document.createElement("div");
+        metaList.className = "saved-interest-meta";
+        metaList.appendChild(createTextElement("span", "", `Source: ${it.source_label || it.source}`));
+        metaList.appendChild(createTextElement("span", "saved-interest-price", `Price: ${formatLivePrice(it)}`));
+        if (hasValue(it.location)) metaList.appendChild(createTextElement("span", "", `Location: ${it.location}`));
+        if (hasValue(it.configuration)) metaList.appendChild(createTextElement("span", "", `Config: ${it.configuration}`));
+        const areaText = live ? formatLiveArea(live) : null;
+        if (hasValue(areaText)) metaList.appendChild(createTextElement("span", "", `Area: ${areaText}`));
+        if (hasValue(it.fetched_at)) metaList.appendChild(createTextElement("span", "", `Snapshot: ${formatDateTime(it.fetched_at)}`));
+        if (it.cached === true) metaList.appendChild(createTextElement("span", "", "Cached snapshot"));
+        metaList.appendChild(createTextElement("span", "saved-interest-note", "Availability not confirmed"));
+        li.appendChild(metaList);
 
         const btnRow = document.createElement("div");
         btnRow.className = "conversion-form-actions";
 
-        const withdrawBtn = createTextElement("button", "card-btn", "Withdraw Interest");
+        const detailsBtn = createTextElement("button", "card-btn", "View Details");
+        detailsBtn.type = "button";
+        detailsBtn.disabled = busy;
+        detailsBtn.addEventListener("click", () => {
+            if (matched && recommendationState.referenceable && propertyDetailModalEl === null) {
+                const msg = buildDetailsMessage(matched.item, "live", matched.position);
+                if (msg) sendMessage(msg);
+                return;
+            }
+            if (propertyDetailModalEl) {
+                openSavedPropertyDetailModal(it);
+            } else if (matched && recommendationState.referenceable) {
+                const msg = buildDetailsMessage(matched.item, "live", matched.position);
+                if (msg) sendMessage(msg);
+            }
+        });
+
+        const withdrawBtn = createTextElement("button", "card-btn", "Remove");
         withdrawBtn.type = "button";
         withdrawBtn.disabled = busy;
         withdrawBtn.addEventListener("click", () => {
@@ -1939,8 +2330,8 @@ function renderSavedInterests(interests) {
             });
         });
 
-        btnRow.append(withdrawBtn, cbBtn);
-        interestButtonEntries.push({ btn: withdrawBtn }, { btn: cbBtn });
+        btnRow.append(detailsBtn, withdrawBtn, cbBtn);
+        interestButtonEntries.push({ btn: detailsBtn }, { btn: withdrawBtn }, { btn: cbBtn });
         li.appendChild(btnRow);
         savedInterestsListEl.appendChild(li);
     });
@@ -2018,6 +2409,12 @@ function renderConsentControls(consents) {
 }
 
 function renderCallbackSection(convState) {
+    if (callbackEmptyStateEl) {
+        const hasOpen = Boolean(convState && convState.open_callback);
+        const hasHist = Boolean(convState && Array.isArray(convState.callback_history) && convState.callback_history.length > 0);
+        const formOpen = Boolean(callbackFormEl && !callbackFormEl.hidden);
+        callbackEmptyStateEl.hidden = hasOpen || hasHist || formOpen;
+    }
     if (callbackStatusCardEl) {
         callbackButtonEntries = [];
         callbackStatusCardEl.replaceChildren();
@@ -2215,7 +2612,7 @@ function openCallbackForm({ mode = "request", associationMode = "preserve", pres
         if (callbackTimeInput) callbackTimeInput.value = existing.preferred_time || "";
         if (callbackReasonInput) callbackReasonInput.value = existing.reason || "";
     }
-    switchMobilePanel("requirements");
+    switchView("callbacks");
 }
 
 function submitContactForm(event) {
@@ -2347,6 +2744,11 @@ function updateCompareUI() {
             ? "Select 2–5 properties to compare"
             : `${count} of ${MAX_COMPARE_ITEMS} selected for comparison`;
     }
+    if (navCompareCount) {
+        navCompareCount.textContent = String(count);
+        navCompareCount.hidden = count === 0;
+    }
+    renderCompareView();
     updateSendButton();
 }
 
@@ -2397,6 +2799,148 @@ function getSelectedCompareEntries() {
         }
     });
     return entries;
+}
+
+function extractComparisonField(entry, inventory) {
+    const item = entry && entry.item ? entry.item : entry;
+    const isLive = inventory === "live";
+    const priceNum = Number(item && item.price);
+    const areaNum = Number(
+        (item && (item.carpet_area || item.builtup_area || item.super_builtup_area || item.covered_area || item.area_sqft)) || 0
+    );
+    const pricePerSqft = (Number.isFinite(priceNum) && priceNum > 0 && Number.isFinite(areaNum) && areaNum > 0)
+        ? `₹${Math.round(priceNum / areaNum).toLocaleString("en-IN")} / sq ft`
+        : "Not stated";
+
+    if (isLive) {
+        return {
+            title: item.title || "Live Listing",
+            price: formatLivePrice(item),
+            pricePerSqft,
+            location: [item.locality, item.city].filter(hasValue).join(", ") || item.location || "Not stated",
+            propertyType: item.property_type_text || "Not stated",
+            configuration: formatLiveBedrooms(item) || item.configuration || "Not stated",
+            area: formatLiveArea(item) || "Not stated",
+            furnishing: item.furnishing || "Not stated",
+            availability: hasValue(item.possession_text) ? item.possession_text : (item.construction_status || "Not stated"),
+            amenities: Array.isArray(item.amenities) && item.amenities.length > 0 ? item.amenities.join(", ") : "Not stated",
+            source: item.source_label || item.source || "Not stated"
+        };
+    }
+
+    return {
+        title: item.project_name || "Property Listing",
+        price: hasValue(item.price_display) ? item.price_display : (hasValue(item.price) ? String(item.price) : "Not stated"),
+        pricePerSqft,
+        location: item.location || "Not stated",
+        propertyType: item.property_type || "Not stated",
+        configuration: item.configuration || "Not stated",
+        area: hasValue(item.area_sqft) ? `${item.area_sqft} sq ft` : "Not stated",
+        furnishing: item.furnishing || "Not stated",
+        availability: item.possession_status || item.availability || "Not stated",
+        amenities: Array.isArray(item.amenities) && item.amenities.length > 0 ? item.amenities.join(", ") : "Not stated",
+        source: item.source_name || (item.is_synthetic ? "Demo Inventory" : "Dataset Record")
+    };
+}
+
+function closeComparisonModal() {
+    if (comparisonModalEl) comparisonModalEl.hidden = true;
+}
+
+function buildComparisonTableElement(list, inventory, { allowRemove = false } = {}) {
+    const specs = list.map((e) => ({ ...extractComparisonField(e, inventory), identity: e.identity }));
+    const rows = [
+        ["Price", (s) => s.price],
+        ["Price / sq ft", (s) => s.pricePerSqft],
+        ["Location", (s) => s.location],
+        ["Property Type", (s) => s.propertyType],
+        ["Configuration", (s) => s.configuration],
+        ["Area", (s) => s.area],
+        ["Furnishing", (s) => s.furnishing],
+        ["Availability", (s) => s.availability],
+        ["Amenities", (s) => s.amenities],
+        ["Listing Source", (s) => s.source]
+    ];
+
+    const wrap = document.createElement("div");
+    wrap.className = "comparison-table-wrap";
+    const table = document.createElement("table");
+    table.className = "comparison-table";
+
+    const thead = document.createElement("thead");
+    const headTr = document.createElement("tr");
+    headTr.appendChild(createTextElement("th", "", "Attribute"));
+    specs.forEach((s) => {
+        const th = document.createElement("th");
+        th.appendChild(createTextElement("div", "compare-col-title", s.title));
+        if (allowRemove && s.identity) {
+            const rm = createTextElement("button", "card-btn compare-remove-btn", "Remove");
+            rm.type = "button";
+            rm.addEventListener("click", () => {
+                toggleCompareSelection(s.identity, false);
+                if (typeof document.querySelectorAll === "function") {
+                    document.querySelectorAll(".compare-checkbox-label input").forEach((cb) => {
+                        if (cb && cb.checked && selectedCompareKeys && !selectedCompareKeys.has(s.identity)) {
+                            // Keep checkbox state synced via re-render if needed
+                        }
+                    });
+                }
+                if (recommendationState.matchedProperties.length > 0 || recommendationState.liveListings.length > 0) {
+                    renderProperties(
+                        recommendationState.matchedProperties,
+                        recommendationState.liveListings,
+                        recommendationState.matchSummaries,
+                        recommendationState
+                    );
+                }
+            });
+            th.appendChild(rm);
+        }
+        headTr.appendChild(th);
+    });
+    thead.appendChild(headTr);
+
+    const tbody = document.createElement("tbody");
+    rows.forEach(([label, getter]) => {
+        const tr = document.createElement("tr");
+        tr.appendChild(createTextElement("th", "", label));
+        specs.forEach((s) => tr.appendChild(createTextElement("td", "", getter(s))));
+        tbody.appendChild(tr);
+    });
+
+    table.append(thead, tbody);
+    wrap.appendChild(table);
+    return wrap;
+}
+
+function renderCompareView() {
+    if (!compareViewEmpty || !compareViewTableWrap) return;
+    const entries = getSelectedCompareEntries();
+    compareViewTableWrap.replaceChildren();
+    if (entries.length < MIN_COMPARE_ITEMS) {
+        compareViewEmpty.hidden = false;
+        compareViewTableWrap.hidden = true;
+        if (compareAskAiBtn) compareAskAiBtn.hidden = true;
+        return;
+    }
+    compareViewEmpty.hidden = true;
+    compareViewTableWrap.hidden = false;
+    if (compareAskAiBtn) compareAskAiBtn.hidden = false;
+    compareViewTableWrap.appendChild(
+        buildComparisonTableElement(entries, recommendationState.inventory, { allowRemove: true })
+    );
+}
+
+function openComparisonModal(entries, inventory) {
+    if (!comparisonModalEl || !comparisonModalBodyEl) return;
+    const list = Array.isArray(entries) ? entries : [];
+    if (list.length < MIN_COMPARE_ITEMS) {
+        showToast(`Select at least ${MIN_COMPARE_ITEMS} properties to compare.`, "info");
+        return;
+    }
+    comparisonModalBodyEl.replaceChildren();
+    comparisonModalBodyEl.appendChild(buildComparisonTableElement(list, inventory));
+    comparisonModalEl.hidden = false;
 }
 
 async function executeComparison() {
@@ -2486,6 +3030,7 @@ function renderProviderCoverage(coverage, inventory) {
 }
 
 function clearProperties() {
+    cardActionEntries = [];
     if (propertiesList) {
         propertiesList.replaceChildren();
     }
@@ -2520,7 +3065,13 @@ function clearProperties() {
     }
 
     if (propertiesEmpty) {
-        propertiesEmpty.textContent = "Property matches will appear here once you search.";
+        if (propertiesEmptyTitleEl && propertiesEmptyDescEl) {
+            propertiesEmptyTitleEl.textContent = "Discover your next home";
+            propertiesEmptyDescEl.textContent = "Tell us where you'd like to live, your budget and the kind of home you're looking for.";
+            if (propertiesStartSearchBtn) propertiesStartSearchBtn.textContent = "Start Property Search";
+        } else {
+            propertiesEmpty.textContent = "Property matches will appear here once you search.";
+        }
         propertiesEmpty.hidden = false;
     }
 
@@ -2659,6 +3210,30 @@ function renderProperties(properties, liveListings, matchSummaries, meta = {}) {
         tabPropertiesCount.textContent = String(count);
         tabPropertiesCount.hidden = count === 0;
     }
+    if (navPropertiesCount) {
+        navPropertiesCount.textContent = String(count);
+        navPropertiesCount.hidden = count === 0;
+    }
+    if (assistantViewPropertiesBtn) {
+        assistantViewPropertiesBtn.hidden = count === 0;
+    }
+    if (assistantResultsStrip) {
+        assistantResultsStrip.replaceChildren();
+        if (count > 0) {
+            const summary = createTextElement(
+                "span",
+                "assistant-strip-text",
+                `${count} matching ${count === 1 ? "property" : "properties"} ready.`
+            );
+            const openBtn = createTextElement("button", "card-btn card-btn-primary", "Open Properties");
+            openBtn.type = "button";
+            openBtn.addEventListener("click", () => switchView("properties"));
+            assistantResultsStrip.append(summary, openBtn);
+            assistantResultsStrip.hidden = false;
+        } else {
+            assistantResultsStrip.hidden = true;
+        }
+    }
 
     if (propertiesBadgeEl && count > 0) {
         propertiesBadgeEl.textContent = isLive ? "Live Listings" : "Demo / Historical";
@@ -2704,7 +3279,19 @@ function renderProperties(properties, liveListings, matchSummaries, meta = {}) {
         if (count > 0) {
             propertiesEmpty.hidden = true;
         } else {
-            propertiesEmpty.textContent = meta.emptyMessage || "Property matches will appear here once you search.";
+            if (propertiesEmptyTitleEl && propertiesEmptyDescEl) {
+                if (meta.emptyMessage) {
+                    propertiesEmptyTitleEl.textContent = "No matching properties found";
+                    propertiesEmptyDescEl.textContent = meta.emptyMessage;
+                    if (propertiesStartSearchBtn) propertiesStartSearchBtn.textContent = "Refine Search";
+                } else {
+                    propertiesEmptyTitleEl.textContent = "Discover your next home";
+                    propertiesEmptyDescEl.textContent = "Tell us where you'd like to live, your budget and the kind of home you're looking for.";
+                    if (propertiesStartSearchBtn) propertiesStartSearchBtn.textContent = "Start Property Search";
+                }
+            } else {
+                propertiesEmpty.textContent = meta.emptyMessage || "Property matches will appear here once you search.";
+            }
             propertiesEmpty.hidden = false;
         }
     }
@@ -2747,6 +3334,10 @@ async function sendMessage(message, { fromVoice = false } = {}) {
         if (voiceState === "speaking") {
             setVoiceState("idle");
         }
+    }
+
+    if (sendMessage && activeView === "home") {
+        switchView("assistant");
     }
 
     const requestGen = sessionGeneration;
@@ -3025,13 +3616,15 @@ function micErrorMessage(error) {
 // ==================================================
 
 const VOICE_TRANSITIONS = {
-    idle: new Set(["idle", "requesting_microphone", "synthesizing", "speaking"]),
-    requesting_microphone: new Set(["listening", "idle"]),
-    listening: new Set(["listening", "transcribing", "idle"]),
-    transcribing: new Set(["processing", "idle"]),
-    processing: new Set(["synthesizing", "idle"]),
-    synthesizing: new Set(["speaking", "idle"]),
-    speaking: new Set(["speaking", "idle", "requesting_microphone"])
+    idle: new Set(["idle", "requesting_microphone", "synthesizing", "speaking", "error"]),
+    requesting_microphone: new Set(["listening", "idle", "interrupted", "error"]),
+    listening: new Set(["listening", "transcribing", "idle", "interrupted", "error"]),
+    transcribing: new Set(["processing", "idle", "interrupted", "error"]),
+    processing: new Set(["synthesizing", "idle", "interrupted", "error"]),
+    synthesizing: new Set(["speaking", "idle", "interrupted", "error"]),
+    speaking: new Set(["speaking", "idle", "requesting_microphone", "interrupted", "error"]),
+    interrupted: new Set(["idle", "requesting_microphone"]),
+    error: new Set(["idle", "requesting_microphone"])
 };
 
 function transitionVoiceState(nextState, detail = "") {
@@ -3053,11 +3646,13 @@ function setVoiceState(state, detail = "") {
         transcribing: "thinking",
         processing: "thinking",
         synthesizing: "thinking",
-        speaking: "speaking"
+        speaking: "speaking",
+        interrupted: null,
+        error: "error"
     }[state];
 
     if (micBtn) {
-        micBtn.classList.remove("listening", "thinking", "speaking");
+        micBtn.classList.remove("listening", "thinking", "speaking", "error");
         if (visualClass) {
             micBtn.classList.add(visualClass);
         }
@@ -3072,7 +3667,9 @@ function setVoiceState(state, detail = "") {
                 transcribing: "Transcribing voice input",
                 processing: "Processing voice message",
                 synthesizing: "Preparing voice reply",
-                speaking: "Stop speaking"
+                speaking: "Stop speaking",
+                interrupted: "Voice interaction interrupted",
+                error: "Voice error — tap to try again"
             }[state] || "Voice input"
         );
         micBtn.title = {
@@ -3082,12 +3679,14 @@ function setVoiceState(state, detail = "") {
             transcribing: "Transcribing…",
             processing: "Processing…",
             synthesizing: "Preparing voice…",
-            speaking: "Tap to stop speaking"
+            speaking: "Tap to stop speaking",
+            interrupted: "Interrupted",
+            error: "Tap to try again"
         }[state] || "Tap to speak";
     }
 
     if (voiceStatusEl) {
-        voiceStatusEl.classList.remove("active", "listening", "thinking", "speaking");
+        voiceStatusEl.classList.remove("active", "listening", "thinking", "speaking", "error");
 
         const labels = {
             requesting_microphone: "Requesting microphone permission…",
@@ -3095,7 +3694,9 @@ function setVoiceState(state, detail = "") {
             transcribing: "Transcribing…",
             processing: "Processing…",
             synthesizing: "Preparing voice response…",
-            speaking: "Speaking…"
+            speaking: "Speaking…",
+            interrupted: "Stopped.",
+            error: "Voice issue — you can keep typing."
         };
 
         if (labels[state] || detail) {
@@ -3122,6 +3723,29 @@ function setVoiceState(state, detail = "") {
     if (voiceCancelBtn) {
         const cancellable = state === "requesting_microphone" || state === "listening" || state === "transcribing" || state === "synthesizing";
         voiceCancelBtn.hidden = !cancellable;
+    }
+
+    const syncVoiceBtn = (btn) => {
+        if (!btn) return;
+        btn.classList.remove("listening", "thinking", "speaking", "error");
+        if (visualClass) btn.classList.add(visualClass);
+        btn.setAttribute("aria-pressed", state === "listening" ? "true" : "false");
+    };
+    syncVoiceBtn(heroMicBtn);
+    syncVoiceBtn(mobileBottomMicBtn);
+    if (heroMicStatusEl) {
+        const heroLabels = {
+            idle: "Tap to speak",
+            requesting_microphone: "Requesting microphone…",
+            listening: detail || "Listening… tap to stop",
+            transcribing: "Transcribing…",
+            processing: "Thinking…",
+            synthesizing: "Preparing voice…",
+            speaking: "Speaking… tap to stop",
+            interrupted: "Tap to speak",
+            error: detail || "Voice issue — tap to try again"
+        };
+        heroMicStatusEl.textContent = heroLabels[state] || "Tap to speak";
     }
 
     updateSendButton();
@@ -3171,7 +3795,65 @@ function extensionForMimeType(mimeType) {
     }
 }
 
+let voiceAudioCtx = null;
+let voiceAnalyser = null;
+let voiceVisualizerRaf = null;
+
+function stopAudioVisualizer() {
+    if (voiceVisualizerRaf !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(voiceVisualizerRaf);
+    }
+    voiceVisualizerRaf = null;
+    voiceAnalyser = null;
+    if (voiceAudioCtx && typeof voiceAudioCtx.close === "function") {
+        voiceAudioCtx.close().catch(() => {});
+    }
+    voiceAudioCtx = null;
+    if (voiceVisualizerEl && voiceVisualizerEl.children) {
+        Array.from(voiceVisualizerEl.children).forEach((bar) => {
+            if (bar && bar.style) bar.style.removeProperty("--bar-level");
+        });
+    }
+}
+
+function startAudioVisualizer(stream) {
+    stopAudioVisualizer();
+    if (!stream || !voiceVisualizerEl) return;
+    if (typeof window === "undefined") return;
+    if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        return;
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (typeof AudioCtx !== "function" || typeof requestAnimationFrame !== "function") return;
+    try {
+        voiceAudioCtx = new AudioCtx();
+        const source = voiceAudioCtx.createMediaStreamSource(stream);
+        voiceAnalyser = voiceAudioCtx.createAnalyser();
+        voiceAnalyser.fftSize = 64;
+        source.connect(voiceAnalyser);
+        const data = new Uint8Array(voiceAnalyser.frequencyBinCount);
+        const bars = Array.from(voiceVisualizerEl.children || []);
+        const tick = () => {
+            if (!voiceAnalyser || voiceState !== "listening") {
+                stopAudioVisualizer();
+                return;
+            }
+            voiceAnalyser.getByteFrequencyData(data);
+            bars.forEach((bar, i) => {
+                const sample = data[(i * 2) % data.length] || 0;
+                const level = Math.max(0.2, Math.min(1, sample / 180));
+                if (bar && bar.style) bar.style.setProperty("--bar-level", level.toFixed(2));
+            });
+            voiceVisualizerRaf = requestAnimationFrame(tick);
+        };
+        voiceVisualizerRaf = requestAnimationFrame(tick);
+    } catch {
+        stopAudioVisualizer();
+    }
+}
+
 function releaseActiveStream() {
+    stopAudioVisualizer();
     if (activeStream && typeof activeStream.getTracks === "function") {
         activeStream.getTracks().forEach((track) => {
             if (track && typeof track.stop === "function") track.stop();
@@ -3601,6 +4283,7 @@ async function startListening() {
         }
 
         activeStream = stream;
+        startAudioVisualizer(stream);
         audioChunks = [];
 
         const mimeType = selectRecordingMimeType();
@@ -3921,7 +4604,116 @@ function initializeSuggestionButtons() {
 // 16. APPLICATION INITIALIZATION
 // ==================================================
 
+function openMobileDrawer() {
+    if (typeof document !== "undefined" && document.activeElement) {
+        lastFocusedBeforeDrawer = document.activeElement;
+    }
+    if (mobileDrawer) mobileDrawer.hidden = false;
+    if (appShell && typeof appShell.setAttribute === "function") {
+        appShell.setAttribute("aria-hidden", "true");
+    }
+    if (mobileMenuBtn) mobileMenuBtn.setAttribute("aria-expanded", "true");
+    if (mobileDrawerClose && typeof mobileDrawerClose.focus === "function") {
+        mobileDrawerClose.focus();
+    }
+}
+
+function closeMobileDrawer() {
+    const wasOpen = Boolean(mobileDrawer && !mobileDrawer.hidden);
+    if (mobileDrawer) mobileDrawer.hidden = true;
+    if (appShell && typeof appShell.removeAttribute === "function") {
+        appShell.removeAttribute("aria-hidden");
+    }
+    if (mobileMenuBtn) mobileMenuBtn.setAttribute("aria-expanded", "false");
+    if (wasOpen) {
+        const restoreTarget = lastFocusedBeforeDrawer || mobileMenuBtn;
+        lastFocusedBeforeDrawer = null;
+        if (restoreTarget && typeof restoreTarget.focus === "function") {
+            restoreTarget.focus();
+        }
+    }
+}
+
+function switchView(viewKey) {
+    const valid = new Set(["home", "assistant", "properties", "saved", "compare", "requirements", "callbacks", "settings"]);
+    const target = valid.has(viewKey) ? viewKey : "home";
+    activeView = target;
+
+    if (typeof document.querySelectorAll === "function") {
+        document.querySelectorAll("[data-view-panel]").forEach((panel) => {
+            const match = panel.getAttribute("data-view-panel") === target;
+            panel.hidden = !match;
+            panel.classList.toggle("is-active", match);
+        });
+        document.querySelectorAll("[data-nav-view]").forEach((btn) => {
+            const match = btn.getAttribute("data-nav-view") === target;
+            btn.classList.toggle("is-active", match);
+            if (match) {
+                btn.setAttribute("aria-current", "page");
+            } else if (typeof btn.removeAttribute === "function") {
+                btn.removeAttribute("aria-current");
+            }
+        });
+    }
+
+    if (target === "compare") {
+        renderCompareView();
+    }
+    closeMobileDrawer();
+}
+
+function recordRecentlyViewed(item, inventory) {
+    if (!item || typeof item !== "object") return;
+    const identity = getCanonicalPropertyIdentity(item, inventory) || `${inventory}:${item.title || item.project_name || ""}`;
+    recentlyViewed = [
+        { item, inventory, identity },
+        ...recentlyViewed.filter((entry) => entry.identity !== identity)
+    ].slice(0, 3);
+    renderRecentlyViewed();
+}
+
+function renderRecentlyViewed() {
+    if (!recentlyViewedSection || !recentlyViewedList) return;
+    recentlyViewedList.replaceChildren();
+    if (recentlyViewed.length === 0) {
+        recentlyViewedSection.hidden = true;
+        return;
+    }
+    recentlyViewed.forEach(({ item, inventory }) => {
+        const isLive = inventory === "live";
+        const card = document.createElement("article");
+        card.className = "property-card recent-card";
+        card.appendChild(
+            createPropertyMediaPlaceholder(
+                item.image_url,
+                isLive ? (item.title || "Live Listing") : (item.project_name || "Property Listing")
+            )
+        );
+        const priceText = isLive
+            ? formatLivePrice(item)
+            : (hasValue(item.price_display) ? item.price_display : (hasValue(item.price) ? formatPrice(item.price) : "Price on request"));
+        card.appendChild(createTextElement("div", "recent-price", priceText));
+        const subParts = isLive
+            ? [formatLiveBedrooms(item), [item.locality, item.city].filter(hasValue).join(", ")].filter(hasValue)
+            : [item.configuration, item.location].filter(hasValue);
+        card.appendChild(createTextElement("div", "recent-meta", subParts.join(" · ") || (isLive ? item.title : item.project_name) || "Property"));
+        card.addEventListener("click", () => {
+            switchView("properties");
+        });
+        recentlyViewedList.appendChild(card);
+    });
+    recentlyViewedSection.hidden = false;
+}
+
 function switchMobilePanel(panelKey) {
+    const viewMap = {
+        chat: "assistant",
+        properties: "properties",
+        requirements: "requirements"
+    };
+    if (viewMap[panelKey]) {
+        switchView(viewMap[panelKey]);
+    }
     const tabs = document.querySelectorAll(".mobile-tab");
     const panels = document.querySelectorAll("[data-mobile-panel]");
     tabs.forEach((tab) => {
@@ -3961,6 +4753,17 @@ async function init() {
     if (appInitialized) return;
     appInitialized = true;
     updateSendButton();
+    renderRequirementsGroups({});
+
+    const syncComposerPlaceholder = () => {
+        if (!msgInput) return;
+        const isMobile = typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth <= 768;
+        msgInput.placeholder = isMobile ? "Ask RealtyVoice..." : "Describe your ideal home...";
+    };
+    syncComposerPlaceholder();
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("resize", syncComposerPlaceholder);
+    }
 
     if (newChatBtn) {
         newChatBtn.addEventListener("click", () => {
@@ -3996,9 +4799,143 @@ async function init() {
         });
     }
 
+    if (compareTableBtn) {
+        compareTableBtn.addEventListener("click", () => {
+            openComparisonModal(getSelectedCompareEntries(), recommendationState.inventory);
+        });
+    }
+
     if (clearCompareBtn) {
         clearCompareBtn.addEventListener("click", () => {
             clearCompareSelection();
+        });
+    }
+
+    if (callbackSavedBtn) {
+        callbackSavedBtn.addEventListener("click", () => {
+            const active = Array.isArray(conversionState.active_interests) ? conversionState.active_interests : [];
+            if (active.length === 0) return;
+            openCallbackForm({
+                mode: "request",
+                associationMode: "replace",
+                preselected: active.map((it) => ({
+                    source: it.source,
+                    listing_kind: it.listing_kind,
+                    external_id: it.external_id
+                }))
+            });
+        });
+    }
+
+    if (homeNewChatBtn) {
+        homeNewChatBtn.addEventListener("click", () => startNewConversation());
+    }
+    if (drawerNewChatBtn) {
+        drawerNewChatBtn.addEventListener("click", () => {
+            closeMobileDrawer();
+            startNewConversation();
+        });
+    }
+    if (heroMicBtn) {
+        heroMicBtn.addEventListener("click", handleMicClick);
+    }
+    if (mobileBottomMicBtn) {
+        mobileBottomMicBtn.addEventListener("click", handleMicClick);
+    }
+    if (homeComposerForm && homeMsgInput) {
+        homeComposerForm.addEventListener("submit", (e) => {
+            if (e && typeof e.preventDefault === "function") e.preventDefault();
+            const text = homeMsgInput.value.trim();
+            if (!text || busy) return;
+            homeMsgInput.value = "";
+            sendMessage(text);
+        });
+        homeMsgInput.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                const text = homeMsgInput.value.trim();
+                if (!text || busy) return;
+                homeMsgInput.value = "";
+                sendMessage(text);
+            }
+        });
+    }
+    if (typeof document.querySelectorAll === "function") {
+        document.querySelectorAll(".home-suggest-chip").forEach((chip) => {
+            chip.addEventListener("click", () => {
+                if (busy) return;
+                const prompt = chip.getAttribute("data-prompt") || chip.textContent.trim();
+                if (!prompt) return;
+                sendMessage(prompt);
+            });
+        });
+        document.querySelectorAll("[data-nav-view]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                const viewKey = btn.getAttribute("data-nav-view");
+                if (viewKey) switchView(viewKey);
+            });
+        });
+        document.querySelectorAll("[data-close-drawer]").forEach((el) => {
+            el.addEventListener("click", closeMobileDrawer);
+        });
+    }
+    if (mobileMenuBtn) {
+        mobileMenuBtn.addEventListener("click", openMobileDrawer);
+    }
+    if (mobileDrawerClose) {
+        mobileDrawerClose.addEventListener("click", closeMobileDrawer);
+    }
+    if (assistantViewPropertiesBtn) {
+        assistantViewPropertiesBtn.addEventListener("click", () => switchView("properties"));
+    }
+    if (compareAskAiBtn) {
+        compareAskAiBtn.addEventListener("click", () => executeComparison());
+    }
+    if (propertiesStartSearchBtn) {
+        propertiesStartSearchBtn.addEventListener("click", () => {
+            switchView("home");
+            if (homeMsgInput && typeof homeMsgInput.focus === "function") {
+                homeMsgInput.focus();
+            }
+        });
+    }
+    if (callbackEmptyRequestBtn) {
+        callbackEmptyRequestBtn.addEventListener("click", () => {
+            openCallbackForm({ mode: "request", associationMode: "general" });
+        });
+    }
+
+    if (toggleSidebarBtn) {
+        toggleSidebarBtn.addEventListener("click", () => {
+            const shell = appShell || document.getElementById("main-workspace");
+            if (!shell) return;
+            const collapsed = shell.classList.toggle("is-sidebar-collapsed");
+            toggleSidebarBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+        });
+    }
+
+    if (closeComparisonModalBtn) {
+        closeComparisonModalBtn.addEventListener("click", closeComparisonModal);
+    }
+    if (closeDetailModalBtn) {
+        closeDetailModalBtn.addEventListener("click", closePropertyDetailModal);
+    }
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("keydown", (event) => {
+            if (event && event.key === "Escape") {
+                closeComparisonModal();
+                closePropertyDetailModal();
+                closeMobileDrawer();
+            }
+        });
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden === true) {
+                if (voiceState === "listening" || voiceState === "requesting_microphone") {
+                    cleanupVoiceResources("Paused while tab was hidden.");
+                } else if (handsFree) {
+                    stopHandsFree();
+                }
+            }
         });
     }
 

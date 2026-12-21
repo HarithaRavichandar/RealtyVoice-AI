@@ -8,6 +8,7 @@ SQLAlchemy core expressions – the whole table is never loaded into Python.
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 from datetime import datetime, date, time, timedelta
 from typing import Any, Callable, List, Optional, Tuple
@@ -26,7 +27,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session
 
 from ..models.property import Property
-from .location_normalizer import location_variants, resolve_locations
+from .location_normalizer import location_variants, resolve_locations, squash
 from ..database import SessionLocal
 
 
@@ -125,20 +126,38 @@ class PropertySearchService:
             filters = []
 
             # ----- location -----
+            desc_locality_target: Optional[str] = None
+            desc_city_labels: Optional[List[str]] = None
+            labels: List[str] = []
             if location:
+                distinct_locs = self._distinct_locations(session)
                 if location_variants(location):
-                    # Resolve the tolerant match against the (few) distinct
-                    # stored location labels, then filter with an exact IN.
-                    # No per-row text rewriting happens in SQL or Python.
-                    labels = resolve_locations(
-                        location, self._distinct_locations(session)
+                    labels = resolve_locations(location, distinct_locs)
+                    parts = [p.strip() for p in location.split(",") if p.strip()]
+                    locality_part = parts[0] if parts else location.strip()
+                    city_part = parts[1] if len(parts) > 1 else None
+                    is_standalone_city = (
+                        not city_part
+                        and any(squash(lbl) == squash(locality_part) for lbl in distinct_locs)
                     )
-                    stmt = stmt.where(
-                        Property.location.in_(labels) if labels else false()
-                    )
+                    if not is_standalone_city and len(locality_part) >= 3:
+                        desc_locality_target = locality_part
+                        if city_part:
+                            desc_city_labels = resolve_locations(city_part, distinct_locs)
+                    if labels:
+                        stmt = stmt.where(Property.location.in_(labels))
+                    elif desc_locality_target:
+                        if city_part and not desc_city_labels:
+                            return 0, []
+                        if desc_city_labels:
+                            stmt = stmt.where(Property.location.in_(desc_city_labels))
+                        stmt = stmt.where(
+                            Property.description.isnot(None),
+                            Property.description.ilike(f"%{desc_locality_target}%"),
+                        )
+                    else:
+                        stmt = stmt.where(false())
                 else:
-                    # Nothing searchable left (e.g. only punctuation): keep
-                    # the literal substring behaviour.
                     stmt = stmt.where(Property.location.ilike(f"%{location}%"))
 
             # ----- property_type -----
@@ -214,10 +233,6 @@ class PropertySearchService:
             if filters:
                 stmt = stmt.where(and_(*filters))
 
-            # ----- total count before pagination -----
-            count_stmt = select(func.count()).select_from(stmt.subquery())
-            total = session.execute(count_stmt).scalar_one()
-
             # ----- sorting -----
             if sort == "price_desc":
                 order_expr = desc(price_high)
@@ -225,6 +240,89 @@ class PropertySearchService:
                 order_expr = asc(price_low)
             # Nulls last for deterministic ordering
             stmt = stmt.order_by(order_expr.nullslast(), Property.property_id)
+
+            if desc_locality_target and not labels:
+                candidates = session.execute(stmt).scalars().all()
+                confirmed = [
+                    p for p in candidates
+                    if self._has_confirmed_locality(p.description, desc_locality_target)
+                ]
+                return len(confirmed), confirmed[offset : offset + limit]
+
+            # Check if descriptions exist when combining structured + description matches
+            has_descriptions = False
+            if labels and desc_locality_target:
+                has_descriptions = (
+                    session.execute(
+                        select(Property.property_id)
+                        .where(Property.description.isnot(None))
+                        .limit(1)
+                    ).first()
+                    is not None
+                )
+
+            if labels and desc_locality_target and has_descriptions:
+                # Unified locality matching: combine structured label matches with
+                # city-scoped confirmed description matches and deduplicate by property_id.
+                if desc_city_labels is not None and not desc_city_labels:
+                    desc_candidates: List[Property] = []
+                else:
+                    fb_stmt = select(Property)
+                    if desc_city_labels:
+                        fb_stmt = fb_stmt.where(Property.location.in_(desc_city_labels))
+                    fb_stmt = fb_stmt.where(
+                        Property.description.isnot(None),
+                        Property.description.ilike(f"%{desc_locality_target}%"),
+                    )
+                    if property_type:
+                        norm_type = property_type.strip().lower()
+                        if alias_property_types and norm_type in _PROPERTY_TYPE_ALIASES:
+                            fb_stmt = fb_stmt.where(func.lower(Property.property_type).in_(_PROPERTY_TYPE_ALIASES[norm_type]))
+                        else:
+                            fb_stmt = fb_stmt.where(Property.property_type.ilike(property_type))
+                    if configuration:
+                        norm_input = configuration.replace("\u2011", " ").replace("\u2013", " ").replace("\u2014", " ").replace("-", " ").strip()
+                        config_col = func.trim(func.replace(func.replace(func.replace(func.replace(Property.configuration, "-", " "), "\u2011", " "), "\u2013", " "), "\u2014", " "))
+                        fb_stmt = fb_stmt.where(func.lower(config_col) == func.lower(norm_input))
+                    if possession_before:
+                        cutoff = datetime.combine(possession_before, time.min) + timedelta(days=1)
+                        fb_stmt = fb_stmt.where(Property.possession_date.isnot(None), Property.possession_date < cutoff)
+                    if availability:
+                        fb_stmt = fb_stmt.where(Property.availability_status.isnot(None), Property.availability_status.ilike(availability))
+                    if filters:
+                        fb_stmt = fb_stmt.where(and_(*filters))
+                    fb_stmt = fb_stmt.order_by(order_expr.nullslast(), Property.property_id)
+                    desc_candidates = [
+                        p for p in session.execute(fb_stmt).scalars().all()
+                        if self._has_confirmed_locality(p.description, desc_locality_target)
+                    ]
+
+                struct_rows = session.execute(stmt).scalars().all()
+                seen_ids: set[int] = set()
+                combined: List[Property] = []
+                for p in struct_rows:
+                    if p.property_id not in seen_ids:
+                        seen_ids.add(p.property_id)
+                        combined.append(p)
+                for p in desc_candidates:
+                    if p.property_id not in seen_ids:
+                        seen_ids.add(p.property_id)
+                        combined.append(p)
+
+                def _sort_key(prop: Property):
+                    val = prop.listing_price if sort == "price_asc" else prop.price_max
+                    if sort == "price_asc":
+                        val = next((v for v in (prop.price_min, prop.listing_price, prop.price_max) if v is not None), None)
+                        return (val is None, val if val is not None else Decimal(0), prop.property_id)
+                    val = next((v for v in (prop.price_max, prop.listing_price, prop.price_min) if v is not None), None)
+                    return (val is None, -val if val is not None else Decimal(0), prop.property_id)
+
+                combined.sort(key=_sort_key)
+                return len(combined), combined[offset : offset + limit]
+
+            # ----- total count before pagination -----
+            count_stmt = select(func.count()).select_from(stmt.subquery())
+            total = session.execute(count_stmt).scalar_one()
 
             # ----- pagination -----
             stmt = stmt.limit(limit).offset(offset)
@@ -234,6 +332,24 @@ class PropertySearchService:
         finally:
             if self.close_session:
                 session.close()
+
+    @staticmethod
+    def _has_confirmed_locality(description: Optional[str], locality: str) -> bool:
+        """Return True only when description confirms the property is located in locality."""
+        if not description or not locality:
+            return False
+        esc = re.escape(locality.strip())
+        distance_pat = re.compile(
+            rf"\b(?:\d+(?:\.\d+)?\s*(?:km|kms|m|mins?|minutes?|hrs?|hours?)\s+(?:from|to|away\s+from)|near|close\s+to|away\s+from|easy\s+access\s+to|connectivity\s+to)\s+{esc}\b",
+            re.IGNORECASE,
+        )
+        if distance_pat.search(description):
+            return False
+        confirmed_pat = re.compile(
+            rf"(?:\b(?:located\s+in|situated\s+in|available\s+(?:for\s+sale|for\s+rent)\s+in|offered\s+for\s+sale\s+in|found\s+for\s+sale\s+in|prime\s+location\s+of|in)\s+{esc}\b|\b{esc}\s*,)",
+            re.IGNORECASE,
+        )
+        return bool(confirmed_pat.search(description))
 
     @staticmethod
     def _distinct_locations(session: Session) -> List[str]:

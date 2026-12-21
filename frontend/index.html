@@ -2,245 +2,594 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RealtyVoice AI</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>RealtyVoice AI — Voice-First Property Assistant</title>
+    <link rel="icon" type="image/svg+xml" href="/static/assets/favicon.svg" />
     <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
-<body>
-    <a href="#main-workspace" class="skip-link">Skip to main content</a>
+<body class="app-body">
+    <a class="skip-link" href="#main-workspace">Skip to main workspace</a>
 
-    <!-- Compact application header -->
-    <header class="header" role="banner">
-        <div class="brand-group">
-            <h1>RealtyVoice AI</h1>
-            <span class="brand-subtitle">Property Assistant</span>
-        </div>
-        <div class="header-controls">
-            <button id="new-chat-btn" class="header-btn" type="button" title="Start a new conversation">
-                New Conversation
-            </button>
-            <label class="handsfree-toggle" for="handsfree-toggle"
-                   title="After each spoken reply, listen again automatically">
-                <input id="handsfree-toggle" type="checkbox" />
-                <span>Hands-free</span>
-            </label>
-            <div id="conn-status" class="status" role="status" aria-live="polite">Connecting…</div>
-        </div>
+    <!-- Mobile Header (<= 768px) -->
+    <header id="mobile-header" class="mobile-header">
+        <button id="mobile-logo-home" class="brand-link" type="button" data-nav-view="home" aria-label="Go to RealtyVoice AI Home">
+            <img src="/static/assets/realtyvoice-icon.svg" alt="" width="28" height="28" />
+            <span class="brand-name">RealtyVoice AI</span>
+        </button>
+        <button id="mobile-menu-btn" class="icon-btn" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="mobile-drawer">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <line x1="3" y1="6" x2="21" y2="6"/>
+                <line x1="3" y1="12" x2="21" y2="12"/>
+                <line x1="3" y1="18" x2="21" y2="18"/>
+            </svg>
+        </button>
     </header>
 
-    <!-- Mobile / Tablet panel navigation -->
-    <nav class="mobile-tabs" role="tablist" aria-label="Workspace sections">
-        <button id="tab-chat" class="mobile-tab active" type="button" role="tab"
-                aria-selected="true" aria-controls="conversation-panel" data-panel="chat">
-            Chat
+    <!-- Mobile Slide-Out Drawer -->
+    <div id="mobile-drawer" class="mobile-drawer" role="dialog" aria-modal="true" aria-label="Navigation menu" hidden>
+        <div class="mobile-drawer-backdrop" data-close-drawer></div>
+        <nav class="mobile-drawer-panel" aria-label="Additional navigation">
+            <div class="mobile-drawer-header">
+                <span class="drawer-brand">
+                    <img src="/static/assets/realtyvoice-icon.svg" alt="" width="26" height="26" />
+                    <span class="brand-name">RealtyVoice AI</span>
+                </span>
+                <button id="mobile-drawer-close" class="icon-btn" type="button" aria-label="Close navigation menu">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"/>
+                        <line x1="6" y1="6" x2="18" y2="18"/>
+                    </svg>
+                </button>
+            </div>
+            <div class="mobile-drawer-links">
+                <button class="nav-item" type="button" data-nav-view="assistant">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                    <span>Assistant</span>
+                </button>
+                <button class="nav-item" type="button" data-nav-view="requirements">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+                    <span>Requirements</span>
+                </button>
+                <button class="nav-item" type="button" data-nav-view="callbacks">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                    <span>Callbacks</span>
+                </button>
+                <button class="nav-item" type="button" data-nav-view="settings">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    <span>Settings</span>
+                </button>
+                <div class="drawer-divider" role="separator"></div>
+                <button id="drawer-new-chat-btn" class="new-chat-pill drawer-new-chat" type="button">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    <span>New chat</span>
+                </button>
+            </div>
+        </nav>
+    </div>
+
+    <div id="app-shell" class="app-shell">
+        <!-- Desktop Left Sidebar -->
+        <aside id="app-sidebar" class="app-sidebar" aria-label="Primary navigation">
+            <div class="sidebar-top">
+                <button class="brand-link" type="button" data-nav-view="home" aria-label="RealtyVoice AI Home">
+                    <img src="/static/assets/realtyvoice-icon.svg" alt="" width="30" height="30" />
+                    <span class="brand-name">RealtyVoice AI</span>
+                </button>
+                <button id="toggle-sidebar-btn" class="icon-btn sidebar-collapse-btn" type="button" aria-expanded="true" aria-controls="app-sidebar" title="Collapse sidebar" aria-label="Collapse sidebar">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+                </button>
+            </div>
+
+            <nav class="sidebar-nav" role="tablist" aria-label="Workspace views">
+                <button class="nav-item is-active" type="button" data-nav-view="home" aria-current="page">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>
+                    <span class="nav-label">Home</span>
+                </button>
+                <button class="nav-item" type="button" data-nav-view="assistant">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                    <span class="nav-label">Assistant</span>
+                </button>
+                <button class="nav-item" type="button" data-nav-view="properties">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="10" height="18" rx="1"/><path d="M14 9h6v12h-6"/><line x1="8" y1="7" x2="10" y2="7"/><line x1="8" y1="11" x2="10" y2="11"/><line x1="8" y1="15" x2="10" y2="15"/></svg>
+                    <span class="nav-label">Properties</span>
+                    <span id="nav-properties-count" class="nav-badge" hidden>0</span>
+                </button>
+                <button class="nav-item" type="button" data-nav-view="saved">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                    <span class="nav-label">Saved</span>
+                    <span id="saved-interests-count" class="nav-badge">0</span>
+                </button>
+                <button class="nav-item" type="button" data-nav-view="compare">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                    <span class="nav-label">Compare</span>
+                    <span id="nav-compare-count" class="nav-badge" hidden>0</span>
+                </button>
+                <button class="nav-item" type="button" data-nav-view="requirements">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+                    <span class="nav-label">Requirements</span>
+                </button>
+                <button class="nav-item" type="button" data-nav-view="callbacks">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                    <span class="nav-label">Callbacks</span>
+                </button>
+            </nav>
+
+            <div class="sidebar-bottom">
+                <button class="nav-item" type="button" data-nav-view="settings">
+                    <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    <span class="nav-label">Settings</span>
+                </button>
+            </div>
+        </aside>
+
+        <!-- Main Content Area -->
+        <main id="main-workspace" class="app-main" role="main" tabindex="-1">
+
+            <!-- VIEW 1: HOME -->
+            <section id="view-home" class="app-view is-active" data-view-panel="home" aria-label="Home">
+                <div class="home-topbar">
+                    <button id="home-new-chat-btn" class="new-chat-pill" type="button" title="Start a new conversation">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        <span>New chat</span>
+                    </button>
+                </div>
+
+                <div class="home-hero-stage">
+                    <img class="home-hero-bg" src="/static/assets/home-hero.svg" alt="" aria-hidden="true" />
+                    <h1 class="home-heading">Where would you like to live?</h1>
+
+                    <div class="hero-voice-cluster">
+                        <div class="hero-waveform hero-waveform-left" aria-hidden="true">
+                            <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+                        </div>
+                        <button id="hero-mic-btn" class="hero-mic-btn" type="button" aria-label="Start voice search" aria-pressed="false">
+                            <span class="hero-mic-ring hero-mic-ring-outer" aria-hidden="true"></span>
+                            <span class="hero-mic-ring hero-mic-ring-inner" aria-hidden="true"></span>
+                            <span class="hero-mic-core">
+                                <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>
+                                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                                    <line x1="12" y1="19" x2="12" y2="22"/>
+                                </svg>
+                            </span>
+                        </button>
+                        <div class="hero-waveform hero-waveform-right" aria-hidden="true">
+                            <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+                        </div>
+                    </div>
+                    <p id="hero-mic-status" class="hero-mic-status" aria-live="polite">Tap to speak</p>
+
+                    <form id="home-composer-form" class="home-composer" novalidate>
+                        <label for="home-msg-input" class="visually-hidden">Describe your ideal home</label>
+                        <textarea id="home-msg-input"
+                                  class="home-composer-input"
+                                  rows="1"
+                                  placeholder="Describe your ideal home..."
+                                  autocomplete="off"
+                                  aria-label="Describe your ideal home"></textarea>
+                        <button id="home-send-btn" class="home-send-btn" type="submit" aria-label="Search">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <line x1="12" y1="19" x2="12" y2="5"/>
+                                <polyline points="5 12 12 5 19 12"/>
+                            </svg>
+                        </button>
+                    </form>
+
+                    <div class="home-suggestions" role="group" aria-label="Suggested searches">
+                        <button class="home-suggest-chip" type="button" data-prompt="Show me 2 BHK in Whitefield">2 BHK in Whitefield</button>
+                        <button class="home-suggest-chip" type="button" data-prompt="Show me properties under ₹1 crore">Under ₹1 crore</button>
+                        <button class="home-suggest-chip" type="button" data-prompt="Show me ready to move properties">Ready to move</button>
+                    </div>
+                </div>
+
+                <!-- Recently viewed (shown only when real session viewing history exists) -->
+                <section id="recently-viewed-section" class="recently-viewed-section" aria-label="Recently viewed properties" hidden>
+                    <div class="section-header-row">
+                        <h2 class="section-heading">Recently viewed</h2>
+                        <button class="link-btn" type="button" data-nav-view="properties">View all</button>
+                    </div>
+                    <div id="recently-viewed-list" class="property-grid"></div>
+                </section>
+            </section>
+
+            <!-- VIEW 2: ASSISTANT -->
+            <section id="view-assistant" class="app-view" data-view-panel="assistant" aria-label="Assistant" hidden>
+                <div class="view-header assistant-header">
+                    <div class="assistant-identity">
+                        <img src="/static/assets/realtyvoice-icon.svg" alt="" width="24" height="24" />
+                        <div>
+                            <h2 class="view-title">RealtyVoice Assistant</h2>
+                            <div id="conn-status" class="status" role="status" aria-live="polite">Connecting…</div>
+                        </div>
+                    </div>
+                    <div class="assistant-header-actions">
+                        <button id="assistant-view-properties-btn" class="card-btn" type="button" hidden>
+                            View Results <span id="tab-properties-count" class="tab-count" hidden>0</span>
+                        </button>
+                        <label class="handsfree-toggle" for="handsfree-toggle" title="After each spoken reply, listen again automatically">
+                            <input id="handsfree-toggle" class="handsfree-checkbox" type="checkbox" />
+                            <span class="toggle-track" aria-hidden="true"></span>
+                            <span class="handsfree-label">Hands-free mode</span>
+                        </label>
+                        <button id="new-chat-btn" class="new-chat-pill" type="button" title="Start a new conversation">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                            <span>New chat</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="conversation-scroll">
+                    <section id="welcome" class="welcome-panel" aria-label="Assistant welcome">
+                        <h2>How can I help you today?</h2>
+                        <p>Ask by voice or text to discover listings, compare options, or schedule a callback.</p>
+                        <div class="suggestions" role="group" aria-label="Suggested prompts">
+                            <button class="suggest-btn" type="button">
+                                <svg class="suggest-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                                <span>Show me 2 BHK apartments in Whitefield, Bangalore</span>
+                            </button>
+                            <button class="suggest-btn" type="button">
+                                <svg class="suggest-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>
+                                <span>What are the price ranges for villas?</span>
+                            </button>
+                            <button class="suggest-btn" type="button">
+                                <svg class="suggest-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/></svg>
+                                <span>Compare my shortlisted properties</span>
+                            </button>
+                        </div>
+                    </section>
+
+                    <div id="session-banner" class="session-banner" role="alert" hidden>
+                        <span id="session-banner-text"></span>
+                        <button id="session-retry-btn" class="banner-retry-btn" type="button">Retry</button>
+                    </div>
+
+                    <section id="chat" class="chat-panel" aria-label="Chat messages" aria-busy="false" hidden></section>
+                    <div id="assistant-results-strip" class="assistant-results-strip" hidden></div>
+                </div>
+
+                <div id="playback-controls" class="playback-controls" role="group" aria-label="Spoken reply controls" hidden>
+                    <span id="playback-label" class="playback-label" aria-live="polite"></span>
+                    <div class="playback-actions">
+                        <button id="pause-btn" class="playback-btn" type="button">Pause</button>
+                        <button id="replay-btn" class="playback-btn" type="button">Replay</button>
+                        <button id="stop-btn" class="playback-btn" type="button">Stop</button>
+                    </div>
+                </div>
+
+                <div id="voice-status" class="voice-status" aria-live="polite" hidden>
+                    <div id="voice-visualizer" class="voice-visualizer" aria-hidden="true">
+                        <span class="voice-bar"></span>
+                        <span class="voice-bar"></span>
+                        <span class="voice-bar"></span>
+                        <span class="voice-bar"></span>
+                        <span class="voice-bar"></span>
+                        <span class="voice-bar"></span>
+                        <span class="voice-bar"></span>
+                    </div>
+                    <span id="voice-status-text">Ready to speak</span>
+                    <button id="voice-cancel-btn" class="playback-btn" type="button" hidden>Cancel</button>
+                </div>
+
+                <footer class="input-bar" role="form" aria-label="Message input">
+                    <button id="mic-btn" class="mic-btn" type="button" title="Tap to speak" aria-label="Start voice input" aria-pressed="false">
+                        <span id="mic-icon" class="mic-icon" aria-hidden="true">
+                            <svg class="ui-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                        </span>
+                    </button>
+                    <label for="msg-input" class="visually-hidden">Your message</label>
+                    <textarea id="msg-input"
+                              rows="1"
+                              placeholder="Describe your ideal home..."
+                              autocomplete="off"
+                              aria-label="Message input"
+                              aria-multiline="true"></textarea>
+                    <button id="send-btn" class="send-btn" type="button" disabled aria-label="Send message">
+                        <svg class="ui-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                    </button>
+                </footer>
+            </section>
+
+            <!-- VIEW 3: PROPERTIES -->
+            <section id="view-properties" class="app-view" data-view-panel="properties" aria-label="Properties" hidden>
+                <aside id="properties" class="properties-workspace" aria-label="Matched properties">
+                    <div class="view-header">
+                        <div>
+                            <h2 class="view-title">Properties</h2>
+                            <div id="properties-batch-header" class="batch-header" hidden></div>
+                        </div>
+                        <span id="properties-badge" class="inventory-badge" hidden></span>
+                    </div>
+
+                    <section id="provider-coverage" class="coverage-panel" aria-label="Provider coverage" hidden></section>
+
+                    <div id="compare-bar" class="compare-bar" hidden>
+                        <span id="compare-status" class="compare-status" aria-live="polite">0 selected</span>
+                        <div class="compare-actions">
+                            <button id="compare-selected-btn" class="card-btn card-btn-primary" type="button" disabled>
+                                Compare Selected
+                            </button>
+                            <button id="compare-table-btn" class="card-btn" type="button" disabled>
+                                Open Compare View
+                            </button>
+                            <button id="clear-compare-btn" class="card-btn" type="button" disabled>
+                                Clear
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="properties-status" class="properties-status" role="status" aria-live="polite" hidden></div>
+                    <div id="properties-empty" class="empty-state-card">
+                        <div class="empty-state-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><circle cx="12" cy="14" r="2.5"/></svg>
+                        </div>
+                        <h3 id="properties-empty-title" class="empty-state-title">Discover your next home</h3>
+                        <p id="properties-empty-desc" class="empty-state-desc">Tell us where you'd like to live, your budget and the kind of home you're looking for.</p>
+                        <div class="empty-state-actions">
+                            <button id="properties-start-search-btn" class="card-btn card-btn-primary" type="button">Start Property Search</button>
+                        </div>
+                        <div class="home-suggestions empty-state-chips">
+                            <button class="home-suggest-chip" type="button" data-prompt="Show me 2 BHK in Whitefield">2 BHK in Whitefield</button>
+                            <button class="home-suggest-chip" type="button" data-prompt="Show me properties under ₹1 crore">Under ₹1 crore</button>
+                            <button class="home-suggest-chip" type="button" data-prompt="Show me ready to move properties">Ready to move</button>
+                        </div>
+                    </div>
+                    <div id="properties-list" class="properties-grid"></div>
+                    <div id="pagination-controls" class="pagination-controls" hidden>
+                        <button id="show-more-btn" class="show-more-btn" type="button">
+                            Show More Options
+                        </button>
+                        <span id="pagination-status" class="pagination-status" aria-live="polite"></span>
+                    </div>
+                </aside>
+            </section>
+
+            <!-- VIEW 4: SAVED -->
+            <section id="view-saved" class="app-view" data-view-panel="saved" aria-label="Saved properties" hidden>
+                <section id="saved-interests-section" class="view-card-section" aria-label="Saved property interests">
+                    <div class="view-header">
+                        <div>
+                            <h2 class="view-title">Saved Properties</h2>
+                            <p class="view-subtitle">Properties you've saved during this session.</p>
+                        </div>
+                        <button id="callback-saved-btn" class="card-btn card-btn-primary" type="button" hidden>
+                            Callback for Saved Properties
+                        </button>
+                    </div>
+                    <div id="saved-interests-empty" class="empty-state-card">
+                        <div class="empty-state-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+                        </div>
+                        <h3 class="empty-state-title">Your shortlist is empty</h3>
+                        <p class="empty-state-desc">Save properties you like to find them here later.</p>
+                        <div class="empty-state-actions">
+                            <button id="explore-properties-btn" class="card-btn card-btn-primary" type="button" data-nav-view="properties">Explore Properties</button>
+                        </div>
+                    </div>
+                    <ul id="saved-interests-list" class="saved-interests-list" hidden></ul>
+                </section>
+            </section>
+
+            <!-- VIEW 5: COMPARE -->
+            <section id="view-compare" class="app-view" data-view-panel="compare" aria-label="Compare properties" hidden>
+                <section id="compare-view-panel" class="view-card-section">
+                    <div class="view-header">
+                        <div>
+                            <h2 class="view-title">Compare Properties</h2>
+                            <p class="view-subtitle">Side-by-side comparison of factual listing attributes.</p>
+                        </div>
+                        <div class="compare-header-actions">
+                            <button id="compare-ask-ai-btn" class="card-btn card-btn-primary" type="button" hidden>Ask Assistant to Compare</button>
+                            <button id="compare-back-properties-btn" class="card-btn" type="button" data-nav-view="properties">Back to Properties</button>
+                            <button id="compare-back-saved-btn" class="card-btn" type="button" data-nav-view="saved">Go to Saved</button>
+                        </div>
+                    </div>
+                    <div id="compare-view-empty" class="empty-state-card">
+                        <div class="empty-state-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                        </div>
+                        <h3 class="empty-state-title">Find the right home for you</h3>
+                        <p class="empty-state-desc">Select 2 to 5 properties to compare their prices, features and locations.</p>
+                        <div class="compare-add-grid">
+                            <button class="compare-add-card" type="button" data-nav-view="properties">
+                                <span class="compare-add-plus" aria-hidden="true">+</span>
+                                <span class="compare-add-title">Add Property</span>
+                                <span class="compare-add-sub">Browse search results</span>
+                            </button>
+                            <button class="compare-add-card" type="button" data-nav-view="saved">
+                                <span class="compare-add-plus" aria-hidden="true">+</span>
+                                <span class="compare-add-title">Add Property</span>
+                                <span class="compare-add-sub">Choose from Saved shortlist</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div id="compare-view-table-wrap" class="comparison-table-wrap" hidden></div>
+                </section>
+            </section>
+
+            <!-- VIEW 6: REQUIREMENTS -->
+            <section id="view-requirements" class="app-view" data-view-panel="requirements" aria-label="Requirements" hidden>
+                <aside id="requirements" class="view-card-section" aria-label="Customer requirements">
+                    <div class="view-header">
+                        <div>
+                            <h2 class="view-title">Saved Requirements</h2>
+                            <p class="view-subtitle">Preferences captured from your conversation.</p>
+                        </div>
+                        <button id="edit-req-btn" class="card-btn card-btn-primary" type="button" title="Update preferences in chat">
+                            Update Preferences
+                        </button>
+                    </div>
+                    <p id="requirements-empty" class="panel-empty" hidden>
+                        No preferences saved yet.
+                    </p>
+                    <ul id="requirements-list" class="requirements-list visually-hidden" hidden></ul>
+                    <div id="requirements-groups" class="requirements-groups"></div>
+                </aside>
+            </section>
+
+            <!-- VIEW 7: CALLBACKS -->
+            <section id="view-callbacks" class="app-view" data-view-panel="callbacks" aria-label="Callbacks" hidden>
+                <section id="callback-section" class="view-card-section" aria-label="Callback requests">
+                    <div class="view-header">
+                        <div>
+                            <h2 class="view-title">Callback Requests (IST)</h2>
+                            <p class="view-subtitle">Schedule, reschedule, or manage advisor callbacks.</p>
+                        </div>
+                        <div class="compare-header-actions">
+                            <button id="goto-consent-settings-btn" class="card-btn" type="button" data-nav-view="settings">
+                                Manage Consent in Settings
+                            </button>
+                            <button id="open-general-callback-btn" class="card-btn card-btn-primary" type="button">
+                                Request General Callback
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="callback-empty-state" class="empty-state-card">
+                        <div class="empty-state-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                        </div>
+                        <h3 class="empty-state-title">No callback requests yet</h3>
+                        <p class="empty-state-desc">Need help finding the right property? Request a callback from an advisor at your preferred time.</p>
+                        <div class="empty-state-actions">
+                            <button id="callback-empty-request-btn" class="card-btn card-btn-primary" type="button">Request Callback</button>
+                            <button id="callback-empty-settings-btn" class="card-btn" type="button" data-nav-view="settings">Manage Permissions</button>
+                        </div>
+                    </div>
+
+                    <div id="callback-status-card" class="callback-status-card" hidden></div>
+
+                    <div id="callback-cancel-confirm" class="callback-status-card" role="alertdialog" aria-labelledby="cancel-confirm-title" aria-describedby="cancel-confirm-body" hidden>
+                        <strong id="cancel-confirm-title">Cancel callback request?</strong>
+                        <p id="cancel-confirm-body"></p>
+                        <div class="conversion-form-actions">
+                            <button id="keep-callback-btn" class="card-btn" type="button">Keep Request</button>
+                            <button id="confirm-cancel-callback-btn" class="card-btn card-btn-primary" type="button">Confirm Cancellation</button>
+                        </div>
+                    </div>
+
+                    <form id="callback-form" class="conversion-form wide-form" novalidate hidden>
+                        <p id="callback-form-mode" class="conversion-note"></p>
+                        <div id="callback-interest-picker" class="callback-interest-picker" hidden></div>
+                        <label for="callback-contact">Preferred Contact</label>
+                        <input id="callback-contact" type="text" placeholder="phone, email, or your saved number" required />
+                        <label for="callback-date">Preferred Date (IST)</label>
+                        <input id="callback-date" type="date" required />
+                        <label for="callback-time">Preferred Time (IST, Asia/Kolkata)</label>
+                        <div class="conversion-form-actions">
+                            <input id="callback-time" type="time" required />
+                            <button id="clear-callback-time-btn" class="card-btn" type="button" aria-label="Clear preferred time">Clear time</button>
+                        </div>
+                        <label for="callback-reason">Reason</label>
+                        <input id="callback-reason" type="text" placeholder="e.g. Discuss shortlisted property" required />
+                        <div class="conversion-form-actions">
+                            <button id="submit-callback-btn" class="card-btn card-btn-primary" type="submit">
+                                Submit Callback Request
+                            </button>
+                            <button id="cancel-callback-form-btn" class="card-btn" type="button">
+                                Close
+                            </button>
+                        </div>
+                    </form>
+
+                    <div id="callback-history" class="callback-history" hidden></div>
+                </section>
+            </section>
+
+            <!-- VIEW 8: SETTINGS -->
+            <section id="view-settings" class="app-view" data-view-panel="settings" aria-label="Settings" hidden>
+                <div class="view-header">
+                    <div>
+                        <h2 class="view-title">Settings &amp; Privacy</h2>
+                        <p class="view-subtitle">Manage your contact details and privacy preferences.</p>
+                    </div>
+                </div>
+
+                <div class="settings-grid">
+                    <section id="contact-section" class="settings-card" aria-label="Contact details">
+                        <h3>Contact Information</h3>
+                        <div id="contact-summary" class="contact-summary">No contact details saved yet.</div>
+                        <form id="contact-form" class="conversion-form" novalidate>
+                            <label for="contact-name">Full Name</label>
+                            <input id="contact-name" type="text" autocomplete="name" placeholder="Your full name" />
+                            <label for="contact-phone">Phone Number</label>
+                            <input id="contact-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="10-digit mobile number" />
+                            <label for="contact-email">Email Address</label>
+                            <input id="contact-email" type="email" inputmode="email" autocomplete="email" placeholder="name@example.com" />
+                            <label for="contact-pref">Preferred Method</label>
+                            <select id="contact-pref">
+                                <option value="">Select preference (optional)</option>
+                                <option value="phone">Phone</option>
+                                <option value="email">Email</option>
+                                <option value="whatsapp">WhatsApp</option>
+                            </select>
+                            <label class="compare-checkbox-label consent-inline-label" for="contact-storage-consent">
+                                <input id="contact-storage-consent" type="checkbox" />
+                                <span>Allow storing my name, phone, or email for this inquiry (required to save contact details).</span>
+                            </label>
+                            <button id="save-contact-btn" class="card-btn card-btn-primary" type="submit">
+                                Save Contact Details
+                            </button>
+                        </form>
+                    </section>
+
+                    <section id="consent-section" class="settings-card" aria-label="Permissions and consent">
+                        <h3>Privacy &amp; Consent</h3>
+                        <p class="conversion-note">Each permission is independent and optional.</p>
+                        <div id="consent-controls" class="consent-controls"></div>
+                    </section>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- Mobile Bottom Navigation (<= 768px) -->
+    <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Mobile navigation">
+        <button class="bottom-nav-item is-active" type="button" data-nav-view="home">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>
+            <span>Home</span>
         </button>
-        <button id="tab-properties" class="mobile-tab" type="button" role="tab"
-                aria-selected="false" aria-controls="properties" data-panel="properties">
-            Properties <span id="tab-properties-count" class="tab-count" hidden>0</span>
+        <button class="bottom-nav-item" type="button" data-nav-view="properties">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="10" height="18" rx="1"/><path d="M14 9h6v12h-6"/></svg>
+            <span>Properties</span>
         </button>
-        <button id="tab-requirements" class="mobile-tab" type="button" role="tab"
-                aria-selected="false" aria-controls="requirements" data-panel="requirements">
-            Requirements
+        <button id="mobile-bottom-mic-btn" class="bottom-nav-mic" type="button" aria-label="Tap to speak">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+        </button>
+        <button class="bottom-nav-item" type="button" data-nav-view="saved">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+            <span>Saved</span>
+        </button>
+        <button class="bottom-nav-item" type="button" data-nav-view="compare">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/></svg>
+            <span>Compare</span>
         </button>
     </nav>
 
-    <!-- Three-panel desktop / conversation-first mobile workspace -->
-    <main id="main-workspace" class="workspace" role="main" tabindex="-1">
-        <!-- Left panel: Saved customer requirements -->
-        <aside id="requirements" class="panel requirements-panel" aria-label="Customer requirements" data-mobile-panel="requirements">
-            <div class="panel-header">
-                <h2>Saved Requirements</h2>
-                <button id="edit-req-btn" class="panel-action-btn" type="button" title="Update preferences in chat">
-                    Update
+    <!-- Structured Comparison Modal -->
+    <div id="comparison-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="comparison-modal-title" hidden>
+        <div class="modal-panel modal-panel-wide">
+            <div class="modal-header">
+                <h3 id="comparison-modal-title">Property Comparison</h3>
+                <button id="close-comparison-modal-btn" class="modal-close-btn" type="button" aria-label="Close comparison">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
             </div>
-            <p id="requirements-empty" class="panel-empty">
-                No preferences saved yet. Share your location, property type, BHK, or budget in chat.
-            </p>
-            <ul id="requirements-list" class="requirements-list" hidden></ul>
+            <div id="comparison-modal-body" class="modal-body"></div>
+        </div>
+    </div>
 
-            <!-- Saved Live Property Interests -->
-            <section id="saved-interests-section" class="conversion-section" aria-label="Saved property interests">
-                <div class="panel-header conversion-header">
-                    <h3>Saved Interests <span id="saved-interests-count" class="tab-count">0</span></h3>
-                </div>
-                <p id="saved-interests-empty" class="panel-empty">
-                    No saved live property interests yet.
-                </p>
-                <ul id="saved-interests-list" class="saved-interests-list" hidden></ul>
-            </section>
-
-            <!-- Contact Information & Lead Registration -->
-            <section id="contact-section" class="conversion-section" aria-label="Contact details">
-                <div class="panel-header conversion-header">
-                    <h3>Contact Details</h3>
-                </div>
-                <div id="contact-summary" class="contact-summary">No contact details saved yet.</div>
-                <form id="contact-form" class="conversion-form" novalidate>
-                    <label for="contact-name">Full Name</label>
-                    <input id="contact-name" type="text" autocomplete="name" placeholder="Your full name" />
-                    <label for="contact-phone">Phone Number</label>
-                    <input id="contact-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="10-digit mobile number" />
-                    <label for="contact-email">Email Address</label>
-                    <input id="contact-email" type="email" inputmode="email" autocomplete="email" placeholder="name@example.com" />
-                    <label for="contact-pref">Preferred Method</label>
-                    <select id="contact-pref">
-                        <option value="">Select preference (optional)</option>
-                        <option value="phone">Phone</option>
-                        <option value="email">Email</option>
-                        <option value="whatsapp">WhatsApp</option>
-                    </select>
-                    <label class="compare-checkbox-label consent-inline-label" for="contact-storage-consent">
-                        <input id="contact-storage-consent" type="checkbox" />
-                        <span>Allow storing my name, phone, or email for this inquiry (required to save contact details).</span>
-                    </label>
-                    <button id="save-contact-btn" class="card-btn card-btn-primary" type="submit">
-                        Save Contact Details
-                    </button>
-                </form>
-            </section>
-
-            <!-- Independent Purpose-Specific Consents -->
-            <section id="consent-section" class="conversion-section" aria-label="Permissions and consent">
-                <div class="panel-header conversion-header">
-                    <h3>Permissions &amp; Consent</h3>
-                </div>
-                <p class="conversion-note">Each permission is independent and optional.</p>
-                <div id="consent-controls" class="consent-controls"></div>
-            </section>
-
-            <!-- Authoritative Callback Status & Request Form -->
-            <section id="callback-section" class="conversion-section" aria-label="Callback requests">
-                <div class="panel-header conversion-header">
-                    <h3>Callback Request (IST)</h3>
-                    <button id="open-general-callback-btn" class="panel-action-btn" type="button">
-                        General Callback
-                    </button>
-                </div>
-                <div id="callback-status-card" class="callback-status-card" hidden></div>
-                <div id="callback-cancel-confirm" class="callback-status-card" role="alertdialog" aria-labelledby="cancel-confirm-title" aria-describedby="cancel-confirm-body" hidden>
-                    <strong id="cancel-confirm-title">Cancel callback request?</strong>
-                    <p id="cancel-confirm-body"></p>
-                    <div class="conversion-form-actions">
-                        <button id="keep-callback-btn" class="card-btn" type="button">Keep Request</button>
-                        <button id="confirm-cancel-callback-btn" class="card-btn card-btn-primary" type="button">Confirm Cancellation</button>
-                    </div>
-                </div>
-                <form id="callback-form" class="conversion-form" novalidate hidden>
-                    <p id="callback-form-mode" class="conversion-note"></p>
-                    <div id="callback-interest-picker" class="callback-interest-picker" hidden></div>
-                    <label for="callback-contact">Preferred Contact</label>
-                    <input id="callback-contact" type="text" placeholder="phone, email, or your saved number" required />
-                    <label for="callback-date">Preferred Date (IST)</label>
-                    <input id="callback-date" type="date" required />
-                    <label for="callback-time">Preferred Time (IST, Asia/Kolkata)</label>
-                    <div class="conversion-form-actions">
-                        <input id="callback-time" type="time" required />
-                        <button id="clear-callback-time-btn" class="card-btn" type="button" aria-label="Clear preferred time">Clear time</button>
-                    </div>
-                    <label for="callback-reason">Reason</label>
-                    <input id="callback-reason" type="text" placeholder="e.g. Discuss shortlisted property" required />
-                    <div class="conversion-form-actions">
-                        <button id="submit-callback-btn" class="card-btn card-btn-primary" type="submit">
-                            Submit Callback Request
-                        </button>
-                        <button id="cancel-callback-form-btn" class="card-btn" type="button">
-                            Close
-                        </button>
-                    </div>
-                </form>
-                <div id="callback-history" class="callback-history" hidden></div>
-            </section>
-        </aside>
-
-        <!-- Center panel: Voice and text conversation -->
-        <section id="conversation-panel" class="panel conversation-panel is-active-mobile" aria-label="Conversation" data-mobile-panel="chat">
-            <div class="conversation-scroll">
-                <!-- Welcome panel with suggested prompts -->
-                <section id="welcome" class="welcome-panel" aria-label="Welcome">
-                    <h2>Welcome to RealtyVoice AI</h2>
-                    <p>Speak or type to explore properties, compare options, or ask about pricing.</p>
-                    <div class="suggestions" role="group" aria-label="Suggested prompts">
-                        <button class="suggest-btn" type="button">Show me apartments in Delhi</button>
-                        <button class="suggest-btn" type="button">What are the price ranges for villas?</button>
-                        <button class="suggest-btn" type="button">Tell me about upcoming projects</button>
-                    </div>
-                </section>
-
-                <!-- Restore / transient error recovery banner -->
-                <div id="session-banner" class="session-banner" role="alert" hidden>
-                    <span id="session-banner-text"></span>
-                    <button id="session-retry-btn" class="banner-retry-btn" type="button">Retry</button>
-                </div>
-
-                <!-- Chat message display -->
-                <section id="chat" class="chat-panel" aria-label="Chat messages" aria-busy="false" hidden></section>
-            </div>
-
-            <!-- Spoken reply controls & voice status -->
-            <div id="playback-controls" class="playback-controls" role="group"
-                 aria-label="Spoken reply controls" hidden>
-                <span id="playback-label" class="playback-label" aria-live="polite"></span>
-                <div class="playback-actions">
-                    <button id="pause-btn" class="playback-btn" type="button">Pause</button>
-                    <button id="replay-btn" class="playback-btn" type="button">Replay</button>
-                    <button id="stop-btn" class="playback-btn" type="button">Stop</button>
-                </div>
-            </div>
-
-            <div id="voice-status" class="voice-status" aria-live="polite" hidden>
-                <span id="voice-status-text">Ready to speak</span>
-                <button id="voice-cancel-btn" class="playback-btn" type="button" hidden>Cancel</button>
-            </div>
-
-            <!-- Input bar with microphone, textarea, and send button -->
-            <footer class="input-bar" role="form" aria-label="Message input">
-                <button id="mic-btn" class="mic-btn" type="button" title="Tap to speak" aria-label="Start voice input" aria-pressed="false">
-                    <span id="mic-icon" class="mic-icon" aria-hidden="true">🎤</span>
+    <!-- Saved Property Details Modal -->
+    <div id="property-detail-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="property-detail-modal-title" hidden>
+        <div class="modal-panel">
+            <div class="modal-header">
+                <h3 id="property-detail-modal-title">Property Details</h3>
+                <button id="close-detail-modal-btn" class="modal-close-btn" type="button" aria-label="Close property details">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
-                <label for="msg-input" class="visually-hidden">Your message</label>
-                <textarea id="msg-input"
-                          rows="1"
-                          placeholder="Type your message or tap the mic…"
-                          autocomplete="off"
-                          aria-label="Message input"
-                          aria-multiline="true"></textarea>
-                <button id="send-btn" class="send-btn" type="button" disabled>Send</button>
-            </footer>
-        </section>
-
-        <!-- Right panel: Latest property recommendations -->
-        <aside id="properties" class="panel properties-panel" aria-label="Matched properties" data-mobile-panel="properties">
-            <div class="panel-header">
-                <h2>Recommendations</h2>
-                <span id="properties-badge" class="inventory-badge" hidden></span>
             </div>
-            <div id="properties-batch-header" class="batch-header" hidden></div>
-            <section id="provider-coverage" class="coverage-panel" aria-label="Provider coverage" hidden></section>
-            <div id="compare-bar" class="compare-bar" hidden>
-                <span id="compare-status" class="compare-status" aria-live="polite">0 selected</span>
-                <div class="compare-actions">
-                    <button id="compare-selected-btn" class="card-btn card-btn-primary" type="button" disabled>
-                        Compare Selected
-                    </button>
-                    <button id="clear-compare-btn" class="card-btn" type="button" disabled>
-                        Clear
-                    </button>
-                </div>
-            </div>
-            <div id="properties-status" class="properties-status" role="status" aria-live="polite" hidden></div>
-            <p id="properties-empty" class="panel-empty">
-                Property matches will appear here once you search.
-            </p>
-            <div id="properties-list" class="properties-grid"></div>
-            <div id="pagination-controls" class="pagination-controls" hidden>
-                <button id="show-more-btn" class="show-more-btn" type="button">
-                    Show More Options
-                </button>
-                <span id="pagination-status" class="pagination-status" aria-live="polite"></span>
-            </div>
-        </aside>
-    </main>
+            <div id="property-detail-modal-body" class="modal-body"></div>
+        </div>
+    </div>
 
     <script src="/static/js/app.js" type="module"></script>
 </body>

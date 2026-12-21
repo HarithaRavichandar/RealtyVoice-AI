@@ -1598,30 +1598,30 @@ def _render_grounded_demo_response(
     for idx, item in enumerate(shown, 1):
         name = _descriptive_demo_label(item)
         price_disp = format_inr(item.get("listing_price"))
-        pid = item.get("property_id")
-        avail = item.get("availability_status")
-        poss = item.get("possession_date")
-        meta = [f"ID {pid}"] if pid is not None else []
-        if avail:
-            meta.append(str(avail))
-        else:
-            meta.append("availability unverified")
-        if poss:
-            meta.append(f"possession {poss}")
-        line = f"{idx}. {name} — {price_disp} [{', '.join(meta)}]"
+        line = f"{idx}. {name} — {price_disp}"
         match = item.get("match")
         if isinstance(match, dict):
-            notes = [
+            item_notes = [
                 n.get("message")
-                for n in (match.get("notes") or [])[:2]
-                if isinstance(n, dict) and n.get("message")
-            ]
-            if notes:
-                line += f" ({'; '.join(notes)})"
+                for n in (match.get("notes") or [])
+                if isinstance(n, dict)
+                and n.get("code") not in {"possession_unknown", "availability_unknown"}
+                and n.get("message")
+            ][:2]
+            if item_notes:
+                line += f" ({'; '.join(item_notes)})"
         lines.append(line)
 
     is_exploratory = bool(args.get("exploratory") or (res.get("pagination") or {}).get("exploratory"))
-    disclaimer = _provenance_disclaimer(provenance)
+    if provenance == "historical":
+        disclaimer = "These are historical records — current prices and availability unverified."
+    else:
+        disclaimer = _provenance_disclaimer(provenance)
+    page_note = (
+        f"\n\nYou can explore all {len(items)} results on the Properties page."
+        if len(items) > len(shown)
+        else ""
+    )
     criteria_summary = []
     if eff_cfg or eff_ptype:
         criteria_summary.append(" ".join(p for p in (eff_cfg, eff_ptype) if p))
@@ -1652,7 +1652,7 @@ def _render_grounded_demo_response(
             if criteria_text
             else ""
         )
-    display = f"{filter_line}{header}\n" + "\n".join(lines) + f"\n\n{disclaimer}"
+    display = f"{filter_line}{header}\n\n" + "\n".join(lines) + f"{page_note}\n\n{disclaimer}"
 
     # Build concise, accurate spoken summary
     spk_desc = " ".join(p for p in (eff_cfg, str(eff_ptype).lower() if eff_ptype else None) if p) or "properties"

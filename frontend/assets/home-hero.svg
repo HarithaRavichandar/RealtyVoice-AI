@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" fill="none" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="skyWash" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0"/>
+      <stop offset="82%" stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="1"/>
+    </linearGradient>
+    <radialGradient id="centerClear" cx="50%" cy="48%" r="32%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="68%" stop-color="#FFFFFF" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="facadeL" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="glassTeal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#99F6E4" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#5EEAD4" stop-opacity="0.7"/>
+    </linearGradient>
+    <linearGradient id="tealShade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#00856F" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#00856F" stop-opacity="0.04"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle distant city skyline -->
+  <g opacity="0.42" fill="#94A3B8">
+    <rect x="275" y="130" width="42" height="230" rx="4"/>
+    <rect x="325" y="165" width="34" height="195" rx="4"/>
+    <rect x="368" y="195" width="28" height="165" rx="4"/>
+    <rect x="815" y="180" width="30" height="180" rx="4"/>
+    <rect x="854" y="145" width="42" height="215" rx="4"/>
+    <rect x="904" y="110" width="48" height="250" rx="4"/>
+  </g>
+
+  <!-- Left modern residential apartment tower -->
+  <g>
+    <!-- Roof overhang & pergola -->
+    <rect x="14" y="34" width="234" height="10" rx="3" fill="#CBD5E1"/>
+    <rect x="24" y="24" width="180" height="10" rx="2" fill="#E2E8F0"/>
+    <!-- Main facade -->
+    <rect x="20" y="44" width="220" height="336" rx="6" fill="url(#facadeL)" stroke="#CBD5E1" stroke-width="1.5"/>
+    <!-- Perspective side wing -->
+    <polygon points="240,60 296,92 296,380 240,380" fill="url(#tealShade)" stroke="#CBD5E1" stroke-width="1.2"/>
+    <polygon points="240,60 296,92 296,380 240,380" fill="#E2E8F0" opacity="0.65"/>
+
+    <!-- Recessed balcony bays & glazed windows -->
+    <g fill="url(#glassTeal)" stroke="#94A3B8" stroke-width="1">
+      <rect x="38" y="64" width="84" height="46" rx="3"/>
+      <rect x="136" y="64" width="84" height="46" rx="3"/>
+      <rect x="38" y="130" width="84" height="46" rx="3"/>
+      <rect x="136" y="130" width="84" height="46" rx="3"/>
+      <rect x="38" y="196" width="84" height="46" rx="3"/>
+      <rect x="136" y="196" width="84" height="46" rx="3"/>
+      <rect x="38" y="262" width="84" height="46" rx="3"/>
+      <rect x="136" y="262" width="84" height="46" rx="3"/>
+    </g>
+    <!-- Window mullions -->
+    <g stroke="#64748B" stroke-width="1" opacity="0.45">
+      <line x1="80" y1="64" x2="80" y2="110"/>
+      <line x1="178" y1="64" x2="178" y2="110"/>
+      <line x1="80" y1="130" x2="80" y2="176"/>
+      <line x1="178" y1="130" x2="178" y2="176"/>
+      <line x1="80" y1="196" x2="80" y2="242"/>
+      <line x1="178" y1="196" x2="178" y2="242"/>
+      <line x1="80" y1="262" x2="80" y2="308"/>
+      <line x1="178" y1="262" x2="178" y2="308"/>
+    </g>
+    <!-- Balcony slabs & glass railings -->
+    <g stroke="#00856F" stroke-width="1.5" stroke-opacity="0.38">
+      <line x1="34" y1="114" x2="224" y2="114"/>
+      <line x1="34" y1="180" x2="224" y2="180"/>
+      <line x1="34" y1="246" x2="224" y2="246"/>
+      <line x1="34" y1="312" x2="224" y2="312"/>
+    </g>
+  </g>
+
+  <!-- Right modern residential apartment tower -->
+  <g>
+    <polygon points="904,96 960,62 960,380 904,380" fill="#E2E8F0" stroke="#CBD5E1" stroke-width="1.2"/>
+    <rect x="954" y="34" width="232" height="10" rx="3" fill="#CBD5E1"/>
+    <rect x="960" y="44" width="220" height="336" rx="6" fill="url(#facadeL)" stroke="#CBD5E1" stroke-width="1.5"/>
+    <g fill="url(#glassTeal)" stroke="#94A3B8" stroke-width="1">
+      <rect x="980" y="64" width="84" height="46" rx="3"/>
+      <rect x="1078" y="64" width="84" height="46" rx="3"/>
+      <rect x="980" y="130" width="84" height="46" rx="3"/>
+      <rect x="1078" y="130" width="84" height="46" rx="3"/>
+      <rect x="980" y="196" width="84" height="46" rx="3"/>
+      <rect x="1078" y="196" width="84" height="46" rx="3"/>
+      <rect x="980" y="262" width="84" height="46" rx="3"/>
+      <rect x="1078" y="262" width="84" height="46" rx="3"/>
+    </g>
+    <g stroke="#64748B" stroke-width="1" opacity="0.45">
+      <line x1="1022" y1="64" x2="1022" y2="110"/>
+      <line x1="1120" y1="64" x2="1120" y2="110"/>
+      <line x1="1022" y1="130" x2="1022" y2="176"/>
+      <line x1="1120" y1="130" x2="1120" y2="176"/>
+      <line x1="1022" y1="196" x2="1022" y2="242"/>
+      <line x1="1120" y1="196" x2="1120" y2="242"/>
+      <line x1="1022" y1="262" x2="1022" y2="308"/>
+      <line x1="1120" y1="262" x2="1120" y2="308"/>
+    </g>
+    <g stroke="#00856F" stroke-width="1.5" stroke-opacity="0.38">
+      <line x1="976" y1="114" x2="1166" y2="114"/>
+      <line x1="976" y1="180" x2="1166" y2="180"/>
+      <line x1="976" y1="246" x2="1166" y2="246"/>
+      <line x1="976" y1="312" x2="1166" y2="312"/>
+    </g>
+  </g>
+
+  <!-- Residential greenery, trees & palm fronds -->
+  <g opacity="0.8">
+    <!-- Left trees -->
+    <circle cx="220" cy="330" r="38" fill="#A7F3D0"/>
+    <circle cx="268" cy="342" r="30" fill="#6EE7B7"/>
+    <circle cx="170" cy="346" r="28" fill="#D1FAE5"/>
+    <path d="M292 350 C304 280, 326 232, 348 194" stroke="#00856F" stroke-width="2.4" stroke-opacity="0.35" stroke-linecap="round"/>
+    <path d="M348 194 C326 184, 304 190, 294 202" stroke="#00856F" stroke-width="2" stroke-opacity="0.35" stroke-linecap="round"/>
+    <path d="M348 194 C346 170, 362 152, 380 148" stroke="#00856F" stroke-width="2" stroke-opacity="0.35" stroke-linecap="round"/>
+    <path d="M348 194 C370 184, 392 192, 402 208" stroke="#00856F" stroke-width="2" stroke-opacity="0.35" stroke-linecap="round"/>
+    <!-- Right trees -->
+    <circle cx="980" cy="332" r="38" fill="#A7F3D0"/>
+    <circle cx="932" cy="342" r="30" fill="#6EE7B7"/>
+    <circle cx="1030" cy="346" r="28" fill="#D1FAE5"/>
+    <path d="M906 346 C892 272, 868 220, 842 178" stroke="#00856F" stroke-width="2.5" stroke-opacity="0.35" stroke-linecap="round"/>
+    <path d="M842 178 C818 164, 792 172, 780 186" stroke="#00856F" stroke-width="2" stroke-opacity="0.38" stroke-linecap="round"/>
+    <path d="M842 178 C836 152, 852 132, 874 128" stroke="#00856F" stroke-width="2" stroke-opacity="0.38" stroke-linecap="round"/>
+    <path d="M842 178 C866 168, 890 176, 902 194" stroke="#00856F" stroke-width="2" stroke-opacity="0.38" stroke-linecap="round"/>
+  </g>
+
+  <!-- Clear central negative space & smooth bottom fade -->
+  <rect width="1200" height="420" fill="url(#centerClear)"/>
+  <rect width="1200" height="420" fill="url(#skyWash)"/>
+</svg>

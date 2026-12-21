@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 40" fill="none">
+  <path d="M6 18.5L20 7L34 18.5V33C34 34.1046 33.1046 35 32 35H8C6.89543 35 6 34.1046 6 33V18.5Z" stroke="#00856F" stroke-width="2.5" stroke-linejoin="round"/>
+  <rect x="13" y="21" width="2.4" height="7" rx="1.2" fill="#00856F"/>
+  <rect x="17" y="17" width="2.4" height="12" rx="1.2" fill="#00856F"/>
+  <rect x="21" y="15" width="2.4" height="15" rx="1.2" fill="#00856F"/>
+  <rect x="25" y="19" width="2.4" height="9" rx="1.2" fill="#00856F"/>
+  <text x="44" y="27" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="20" font-weight="700" fill="#0F172A">RealtyVoice AI</text>
+</svg>
