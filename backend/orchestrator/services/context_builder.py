@@ -40,8 +40,9 @@ def _safe_requirements(raw: Optional[dict]) -> CustomerRequirements:
     """
     if not isinstance(raw, dict):
         return CustomerRequirements()
+    cleaned = {k: v for k, v in raw.items() if not str(k).startswith("_")}
     try:
-        return CustomerRequirements(**raw)
+        return CustomerRequirements(**cleaned)
     except ValidationError as exc:
         # Log a warning without exposing the raw data or PII
         logging.getLogger(__name__).warning("Invalid stored requirements; falling back to empty.")

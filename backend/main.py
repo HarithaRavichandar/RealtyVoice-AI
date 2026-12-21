@@ -86,6 +86,12 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.exception("Live property interest tables creation failed")
     yield
+    try:
+        from backend.services.location_intelligence import close_location_service
+
+        await close_location_service()
+    except Exception:
+        logger.exception("Location service shutdown failed")
     logger.info("RealtyVoice AI shutting down")
 
 

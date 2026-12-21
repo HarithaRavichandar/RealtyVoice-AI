@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from ..schemas.property_search import PropertySearchItem
@@ -27,6 +27,7 @@ class AgentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(..., min_length=1, max_length=128)
     message: str = Field(..., min_length=1, max_length=4000)
+    client_request_id: Optional[str] = Field(default=None, max_length=64)
 
     @field_validator("session_id", "message")
     @classmethod

@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable, Optional, TypeVar
 from backend import config
 from backend.orchestrator.providers.mappls_provider import MappslsProvider
 
+from .address_normalizer import normalize_indian_location_query
 from .categories import normalize_amenity_category
 from .geoapify_provider import GeoapifyProvider
 from .models import (
@@ -61,6 +62,63 @@ class BoundedTTLCache:
         self._entries.move_to_end(key)
         while len(self._entries) > self._max_entries:
             self._entries.popitem(last=False)
+
+
+    def find_matching_places(
+        self,
+        *,
+        provider: str,
+        lat_key: float,
+        lon_key: float,
+        category: str,
+        requested_radius: int,
+        requested_limit: int,
+        precision_value: str,
+    ) -> Optional[NearbyResult]:
+        """Reuse a cached larger-radius result only when completeness and limits hold."""
+        if self._ttl_seconds == 0:
+            return None
+        now = time.monotonic()
+        for key, (expires_at, val) in list(self._entries.items()):
+            if now >= expires_at:
+                self._entries.pop(key, None)
+                continue
+            if not (isinstance(key, tuple) and len(key) == 8 and key[1] == "places"):
+                continue
+            c_prov, _p, c_lat, c_lon, c_cat, c_rad, c_lim, c_prec = key
+            if (
+                c_prov != provider
+                or c_lat != lat_key
+                or c_lon != lon_key
+                or c_cat != category
+                or c_prec != precision_value
+                or c_rad < requested_radius
+            ):
+                continue
+            if not isinstance(val, NearbyResult) or val.error:
+                continue
+            places = list(val.places)
+            # Case 1: un-truncated larger-radius result (fewer places than limit)
+            is_complete_untruncated = len(places) < int(c_lim)
+            # Case 2: sorted places reached beyond requested_radius with enough items
+            filtered = [
+                p for p in places
+                if p.distance_meters is not None and p.distance_meters <= float(requested_radius)
+            ]
+            last_dist = places[-1].distance_meters if places else None
+            beyond_requested = last_dist is not None and last_dist > float(requested_radius) and len(filtered) >= requested_limit
+            if is_complete_untruncated or beyond_requested:
+                return NearbyResult(
+                    places=tuple(filtered[:requested_limit]),
+                    category=val.category,
+                    origin=val.origin,
+                    origin_precision=val.origin_precision,
+                    distance_type=val.distance_type,
+                    provider=val.provider,
+                    radius_meters=requested_radius,
+                    cached=True,
+                )
+        return None
 
 
 class LocationRequestBudget:
@@ -245,22 +303,31 @@ class LocationIntelligenceService:
         if not clean_query:
             raise ValueError("Location query must not be empty.")
 
+        norm = normalize_indian_location_query(
+            clean_query,
+            expected_city=expected_city,
+            expected_project_name=expected_project_name,
+        )
+        effective_query = norm.normalized_query or clean_query
+        effective_city = expected_city or norm.city
+
         provider_name = self._active_provider_name()
         if provider_name is None:
             return LocationResolution(
                 status=ResolutionStatus.DISABLED,
-                query=clean_query,
+                query=effective_query,
                 precision=LocationPrecision.UNKNOWN,
                 provider="none",
                 reason="Location intelligence is disabled or no provider is configured.",
             )
 
-        norm_city = (expected_city or "").strip().lower()
+        norm_city = (effective_city or "").strip().lower()
         norm_proj = (expected_project_name or "").strip().lower()
         cache_key = (
             provider_name,
             "geocode",
-            clean_query.lower(),
+            "project" if norm_proj else "location",
+            effective_query.lower(),
             (country_code or "in").strip().lower(),
             norm_city,
             norm_proj,
@@ -270,11 +337,11 @@ class LocationIntelligenceService:
         async def _run() -> LocationResolution:
             if provider_name == "geoapify":
                 cands = await self._get_geoapify().geocode(
-                    clean_query, country_code=country_code, limit=limit
+                    effective_query, country_code=country_code, limit=limit
                 )
             else:
                 assert self._mappls is not None
-                raw = await self._mappls.geocode(clean_query)
+                raw = await self._mappls.geocode(effective_query)
                 cands = []
                 if raw is not None:
                     lat, lon = validate_coordinates(raw.latitude, raw.longitude)
@@ -295,8 +362,8 @@ class LocationIntelligenceService:
                     )
             return select_best_candidate(
                 cands,
-                query=clean_query,
-                expected_city=expected_city,
+                query=effective_query,
+                expected_city=effective_city,
                 expected_project_name=expected_project_name,
                 provider=provider_name,
             )
@@ -329,9 +396,15 @@ class LocationIntelligenceService:
         parts = [p.strip() for p in (project_name, locality, city) if p and p.strip()]
         if not parts:
             raise ValueError("project_name is required.")
-        return await self.resolve_location(
+        norm = normalize_indian_location_query(
             ", ".join(parts),
             expected_city=city,
+            expected_locality=locality,
+            expected_project_name=project_name,
+        )
+        return await self.resolve_location(
+            norm.normalized_query or ", ".join(parts),
+            expected_city=norm.city or city,
             expected_project_name=project_name,
             country_code=country_code,
             limit=limit,
@@ -375,11 +448,26 @@ class LocationIntelligenceService:
                 error="Location intelligence is disabled or no provider is configured.",
             )
 
+        lat_key = round(lat, 6)
+        lon_key = round(lon, 6)
+        if self._cache_enabled:
+            reused = self._cache.find_matching_places(
+                provider=provider_name,
+                lat_key=lat_key,
+                lon_key=lon_key,
+                category=spec.canonical,
+                requested_radius=effective_radius,
+                requested_limit=safe_limit,
+                precision_value=origin.precision.value,
+            )
+            if reused is not None:
+                return reused
+
         cache_key = (
             provider_name,
             "places",
-            round(lat, 6),
-            round(lon, 6),
+            lat_key,
+            lon_key,
             spec.canonical,
             effective_radius,
             safe_limit,

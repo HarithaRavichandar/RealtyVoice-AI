@@ -55,4 +55,8 @@ def update_temp_requirements(session: Session, conversation_id: int, requirement
     conv = session.get(Conversation, conversation_id)
     if conv is None:
         raise ValueError("Conversation not found")
+    existing = conv.temp_requirements if isinstance(conv.temp_requirements, dict) else {}
+    for k, v in existing.items():
+        if str(k).startswith("_") and k not in serialisable_req:
+            serialisable_req[k] = v
     conv.temp_requirements = serialisable_req

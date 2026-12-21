@@ -39,6 +39,34 @@ from ..tools.schemas import (
 logger = logging.getLogger(__name__)
 
 from .conversation import update_temp_requirements
+from .location_context import (
+    build_location_context_payload,
+    get_associated_search_locality,
+    get_location_context,
+    mark_locality_fallback_pending,
+    mark_location_context_pending,
+    origin_from_location_context,
+    resolve_property_location_evidence,
+    save_location_context,
+    strip_internal_requirement_keys,
+)
+from ...services.location_intelligence import (
+    DistanceType,
+    LocationAuthError,
+    LocationBudgetExceededError,
+    LocationDisabledError,
+    LocationIntelligenceError,
+    LocationNetworkError,
+    LocationPrecision,
+    LocationRateLimitError,
+    LocationResponseError,
+    LocationTimeoutError,
+    ResolutionStatus,
+    UnsupportedAmenityCategoryError,
+    get_location_service,
+    normalize_amenity_category,
+    redact_secrets,
+)
 
 from ...models import (
     Conversation,
@@ -973,12 +1001,30 @@ def execute_tool(
     # Nearby amenities (async – returns a deferred marker)
     # ---------------------------------------------------------------
     if tool_name == "nearby_amenities":
+        from backend import config as app_config
+
+        if (
+            not getattr(app_config, "LOCATION_INTELLIGENCE_ENABLED", False)
+            and not request.location
+            and not request.project_name
+            and not request.property_reference
+        ):
+            return {
+                "tool": tool_name,
+                "error": "validation",
+                "message": "location is required",
+            }
         return {
             "tool": tool_name,
             "_async_pending": True,
             "location": request.location,
+            "project_name": request.project_name,
+            "city": request.city,
+            "property_reference": request.property_reference,
             "categories": request.categories,
             "radius": request.radius,
+            "limit": request.limit,
+            "use_context": request.use_context,
         }
 
     # ---------------------------------------------------------------
@@ -1092,14 +1138,46 @@ def execute_tool(
 # ---------------------------------------------------------------
 
 async def execute_nearby_amenities(
-    location: str,
+    location: Optional[str] = None,
     categories: list[str] | None = None,
     radius: int = 3000,
+    *,
+    project_name: Optional[str] = None,
+    city: Optional[str] = None,
+    property_reference: Optional[str] = None,
+    limit: int = 5,
+    use_context: bool = True,
+    session: Optional[Session] = None,
+    conversation_id: Optional[int] = None,
+    session_id: Optional[str] = None,
+    location_service: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Run the nearby_amenities tool asynchronously via Mappls API.
+    """Run the nearby_amenities tool via Geoapify location intelligence or legacy Mappls."""
+    from backend import config as app_config
 
-    Returns a tool-result dict ready for the LLM context.
-    """
+    if location_service is not None or getattr(app_config, "LOCATION_INTELLIGENCE_ENABLED", False):
+        return await _execute_location_intelligence_amenities(
+            location=location,
+            categories=categories,
+            radius=radius,
+            project_name=project_name,
+            city=city,
+            property_reference=property_reference,
+            limit=limit,
+            use_context=use_context,
+            session=session,
+            conversation_id=conversation_id,
+            session_id=session_id,
+            location_service=location_service,
+        )
+
+    if not location:
+        return {
+            "tool": "nearby_amenities",
+            "error": "disabled",
+            "message": "Location intelligence is currently disabled.",
+        }
+
     from backend.config import MAPPLS_API_KEY, MAPPLS_BASE_URL
     from ..providers.mappls_provider import (
         MappslsProvider,
@@ -1222,6 +1300,417 @@ async def execute_nearby_amenities(
             "failure_kind": kind.value,
             # Customer-safe wording only: no provider text, tokens or URLs.
             "message": CUSTOMER_MESSAGES.get(kind, "The map service failed."),
+        }
+
+
+async def _execute_location_intelligence_amenities(
+    *,
+    location: Optional[str] = None,
+    categories: list[str] | None = None,
+    radius: int = 3000,
+    project_name: Optional[str] = None,
+    city: Optional[str] = None,
+    property_reference: Optional[str] = None,
+    limit: int = 5,
+    use_context: bool = True,
+    session: Optional[Session] = None,
+    conversation_id: Optional[int] = None,
+    session_id: Optional[str] = None,
+    location_service: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Execute nearby_amenities via provider-independent LocationIntelligenceService."""
+    svc = location_service or get_location_service()
+    if not getattr(svc, "is_enabled", getattr(svc, "_enabled", True)):
+        return {
+            "tool": "nearby_amenities",
+            "error": "disabled",
+            "message": "Nearby location intelligence is currently disabled.",
+        }
+
+    # Normalize categories before any upstream geocoding call.
+    raw_categories = [c for c in (categories or []) if isinstance(c, str) and c.strip()]
+    if not raw_categories:
+        raw_categories = ["hospitals", "schools", "metro_stations"]
+
+    normalized_specs = []
+    seen_canon: set[str] = set()
+    for raw_cat in raw_categories:
+        try:
+            spec = normalize_amenity_category(raw_cat)
+        except UnsupportedAmenityCategoryError:
+            return {
+                "tool": "nearby_amenities",
+                "error": "unsupported_category",
+                "category": raw_cat.strip(),
+                "message": f"I don't support searching for '{raw_cat.strip()}' right now.",
+            }
+        if spec.canonical not in seen_canon:
+            seen_canon.add(spec.canonical)
+            normalized_specs.append(spec)
+
+    requested_radius = int(radius or 3000)
+    effective_radius = max(100, min(requested_radius, 10000))
+    effective_limit = max(1, min(int(limit or 5), 10))
+    conv_budget_id = session_id or (str(conversation_id) if conversation_id is not None else None)
+
+    prior_ctx = (
+        get_location_context(session, conversation_id)
+        if (session is not None and conversation_id is not None)
+        else None
+    )
+    expected_city = prior_ctx.get("city") if isinstance(prior_ctx, dict) else None
+
+    origin = None
+    resolution = None
+    property_meta: Optional[dict[str, Any]] = None
+    query_label = (project_name or location or "").strip()
+
+    try:
+        if property_reference:
+            ev = resolve_property_location_evidence(
+                session,
+                conversation_id,
+                property_reference=property_reference,
+                expected_city=expected_city,
+            )
+            ev_status = ev.get("status")
+            property_meta = ev.get("property")
+            if ev_status in {
+                "no_properties",
+                "out_of_range",
+                "ambiguous_reference",
+                "insufficient_evidence",
+                "property_not_in_conversation",
+            }:
+                out: Dict[str, Any] = {
+                    "tool": "nearby_amenities",
+                    "error": ev_status,
+                    "message": ev.get("reason") or "Unable to resolve property location.",
+                }
+                if ev.get("candidates"):
+                    out["candidates"] = ev["candidates"]
+                if property_meta:
+                    out["property"] = property_meta
+                if ev_status == "insufficient_evidence":
+                    fb_loc = get_associated_search_locality(session, conversation_id)
+                    if fb_loc:
+                        out["fallback_locality"] = fb_loc
+                        out["requested_categories"] = [s.canonical for s in normalized_specs]
+                        mark_locality_fallback_pending(
+                            session,
+                            conversation_id,
+                            fallback_locality=fb_loc,
+                            categories=[s.canonical for s in normalized_specs],
+                            radius=effective_radius,
+                            property_id=(property_meta or {}).get("property_id"),
+                        )
+                return out
+
+            if ev_status == "direct_coords":
+                origin = ev["origin"]
+                query_label = origin.name or origin.formatted_address or "Selected property"
+            elif ev_status == "project_query":
+                query_label = ev["project_name"]
+                resolution = await svc.resolve_project_address(
+                    ev["project_name"],
+                    locality=ev.get("locality"),
+                    city=ev.get("expected_city"),
+                    conversation_id=conv_budget_id,
+                )
+            elif ev_status in {"geocode_query", "locality_fallback"}:
+                query_label = ev["query"]
+                resolution = await svc.resolve_location(
+                    ev["query"],
+                    expected_city=ev.get("expected_city"),
+                    expected_project_name=ev.get("expected_project_name"),
+                    conversation_id=conv_budget_id,
+                )
+        elif project_name:
+            query_label = ", ".join(p.strip() for p in (project_name, location, city) if p and p.strip())
+            eff_proj_city = city or expected_city
+            resolution = await svc.resolve_project_address(
+                project_name.strip(),
+                locality=location,
+                city=eff_proj_city,
+                conversation_id=conv_budget_id,
+            )
+        elif location:
+            query_label = ", ".join(p.strip() for p in (location, city) if p and p.strip())
+            resolution = await svc.resolve_location(
+                query_label,
+                expected_city=city,
+                conversation_id=conv_budget_id,
+            )
+        elif use_context:
+            if isinstance(prior_ctx, dict) and prior_ctx.get("status") == "pending_clarification":
+                pending_q = prior_ctx.get("pending_query") or "your previous location"
+                return {
+                    "tool": "nearby_amenities",
+                    "error": "pending_clarification",
+                    "message": (
+                        f"I couldn't verify '{pending_q}' earlier. Could you share a clearer "
+                        "locality, phase, landmark, or city before I check nearby amenities?"
+                    ),
+                }
+            origin = origin_from_location_context(prior_ctx)
+            if origin is None:
+                return {
+                    "tool": "nearby_amenities",
+                    "error": "missing_location",
+                    "message": (
+                        "Please tell me which locality, landmark, project, or "
+                        "property you would like me to check nearby amenities for."
+                    ),
+                }
+            query_label = (
+                (prior_ctx or {}).get("query")
+                or origin.name
+                or origin.formatted_address
+                or "Selected location"
+            )
+        else:
+            return {
+                "tool": "nearby_amenities",
+                "error": "missing_location",
+                "message": "Please specify a locality, project, or property.",
+            }
+
+        if resolution is not None:
+            if resolution.status == ResolutionStatus.AMBIGUOUS:
+                if location or project_name:
+                    mark_location_context_pending(session, conversation_id, query_label)
+                return {
+                    "tool": "nearby_amenities",
+                    "error": "ambiguous_location",
+                    "message": resolution.reason or f"Multiple locations matched '{query_label}'.",
+                    "candidates": [
+                        {
+                            "name": c.name,
+                            "formatted_address": c.formatted_address,
+                            "locality": c.locality,
+                            "city": c.city,
+                        }
+                        for c in resolution.candidates[:4]
+                    ],
+                }
+            if resolution.status == ResolutionStatus.UNRESOLVED:
+                if location or project_name:
+                    mark_location_context_pending(session, conversation_id, query_label)
+                if resolution.reason == "project_downgrade_requires_confirmation":
+                    return {
+                        "tool": "nearby_amenities",
+                        "error": "project_downgrade_requires_confirmation",
+                        "message": (
+                            f"I could not verify exact project-level coordinates for '{project_name or query_label}'. "
+                            "Would you like me to check nearby amenities for the surrounding locality instead?"
+                        ),
+                    }
+                return {
+                    "tool": "nearby_amenities",
+                    "error": "unresolved_location",
+                    "message": resolution.reason or f"I could not verify '{query_label}'. Please share a more specific locality or landmark.",
+                }
+            if resolution.status == ResolutionStatus.DISABLED:
+                return {
+                    "tool": "nearby_amenities",
+                    "error": "disabled",
+                    "message": resolution.reason or "Location intelligence is currently disabled.",
+                }
+            if resolution.status == ResolutionStatus.ERROR:
+                return {
+                    "tool": "nearby_amenities",
+                    "error": "provider_error",
+                    "message": redact_secrets(resolution.reason or "Location lookup failed."),
+                }
+            origin = resolution.selected
+            if origin is None or not origin.has_coordinates:
+                if location or project_name:
+                    mark_location_context_pending(session, conversation_id, query_label)
+                return {
+                    "tool": "nearby_amenities",
+                    "error": "unresolved_location",
+                    "message": f"I could not verify exact coordinates for '{query_label}'.",
+                }
+            if origin.precision == LocationPrecision.CITY:
+                if location or project_name:
+                    mark_location_context_pending(session, conversation_id, query_label)
+                return {
+                    "tool": "nearby_amenities",
+                    "error": "city_only_location",
+                    "message": (
+                        f"'{query_label}' only resolves to the city level. Please share a "
+                        "specific locality, landmark, or project name for nearby amenities."
+                    ),
+                }
+
+        amenities: Dict[str, Any] = {}
+        failed_categories: list[str] = []
+        last_error_code = "provider_error"
+        last_error_msg = "Nearby amenity lookup failed."
+
+        for spec in normalized_specs:
+            try:
+                nearby_res = await svc.nearby_facilities(
+                    origin,
+                    category=spec.canonical,
+                    radius_meters=effective_radius,
+                    limit=effective_limit,
+                    conversation_id=conv_budget_id,
+                )
+            except LocationBudgetExceededError as exc:
+                last_error_code = "budget_exceeded"
+                last_error_msg = str(exc)
+                failed_categories.append(spec.canonical)
+                amenities[spec.canonical] = {
+                    "display_label": spec.display_label,
+                    "error": "budget_exceeded",
+                    "message": last_error_msg,
+                }
+                break
+            except LocationRateLimitError:
+                last_error_code = "rate_limited"
+                last_error_msg = "Location service rate limit reached. Please try again shortly."
+                failed_categories.append(spec.canonical)
+                amenities[spec.canonical] = {
+                    "display_label": spec.display_label,
+                    "error": "rate_limited",
+                    "message": last_error_msg,
+                }
+            except LocationTimeoutError:
+                last_error_code = "timeout"
+                last_error_msg = "Location lookup timed out."
+                failed_categories.append(spec.canonical)
+                amenities[spec.canonical] = {
+                    "display_label": spec.display_label,
+                    "error": "timeout",
+                    "message": last_error_msg,
+                }
+            except LocationIntelligenceError as exc:
+                last_error_code = "provider_error"
+                last_error_msg = redact_secrets(str(exc)) or "Nearby lookup failed."
+                failed_categories.append(spec.canonical)
+                amenities[spec.canonical] = {
+                    "display_label": spec.display_label,
+                    "error": "provider_error",
+                    "message": last_error_msg,
+                }
+            else:
+                if nearby_res.error:
+                    failed_categories.append(spec.canonical)
+                    amenities[spec.canonical] = {
+                        "display_label": spec.display_label,
+                        "error": "provider_error",
+                        "message": redact_secrets(nearby_res.error),
+                    }
+                else:
+                    amenities[spec.canonical] = {
+                        "display_label": spec.display_label,
+                        "geoapify_category": spec.geoapify_category,
+                        "places": [
+                            {
+                                "name": p.name,
+                                "category": p.category or spec.display_label,
+                                "address": p.address,
+                                "distance_meters": p.distance_meters,
+                                "latitude": p.latitude,
+                                "longitude": p.longitude,
+                                "provider": p.provider or nearby_res.provider,
+                            }
+                            for p in nearby_res.places
+                        ],
+                    }
+
+        success_count = sum(
+            1 for v in amenities.values() if isinstance(v, dict) and not v.get("error")
+        )
+        if success_count == 0 and failed_categories:
+            return {
+                "tool": "nearby_amenities",
+                "error": last_error_code,
+                "message": last_error_msg,
+                "failed_categories": failed_categories,
+            }
+
+        if session is not None and conversation_id is not None:
+            ctx_payload = build_location_context_payload(
+                query=query_label,
+                origin=origin,
+                categories=[s.canonical for s in normalized_specs],
+                radius=effective_radius,
+                property_reference=property_reference,
+                property_id=(property_meta or {}).get("property_id") if property_meta else None,
+                property_title=(property_meta or {}).get("title") if property_meta else None,
+                project_name=project_name or ((property_meta or {}).get("project_name") if property_meta else None),
+            )
+            save_location_context(session, conversation_id, ctx_payload)
+
+        response: Dict[str, Any] = {
+            "tool": "nearby_amenities",
+            "location": query_label,
+            "origin": {
+                "name": origin.name or query_label,
+                "formatted_address": origin.formatted_address,
+                "city": origin.city,
+                "locality": origin.locality,
+                "latitude": origin.latitude,
+                "longitude": origin.longitude,
+                "precision": origin.precision.value,
+                "provider": origin.provider or "geoapify",
+            },
+            "origin_precision": origin.precision.value,
+            "distance_type": DistanceType.STRAIGHT_LINE_PROXIMITY.value,
+            "provider": origin.provider or "geoapify",
+            "radius_meters": effective_radius,
+            "limit": effective_limit,
+            "amenities": amenities,
+        }
+        if property_meta:
+            response["property"] = property_meta
+        if failed_categories:
+            response["failed_categories"] = failed_categories
+        if effective_radius != requested_radius:
+            response["radius_note"] = (
+                f"Requested radius {requested_radius} m was adjusted to "
+                f"{effective_radius} m (supported range is 100-10000 m)."
+            )
+        return response
+
+    except LocationDisabledError:
+        return {
+            "tool": "nearby_amenities",
+            "error": "missing_api_key",
+            "message": "Nearby location service is not configured right now.",
+        }
+    except LocationBudgetExceededError as exc:
+        return {
+            "tool": "nearby_amenities",
+            "error": "budget_exceeded",
+            "message": str(exc),
+        }
+    except LocationRateLimitError:
+        return {
+            "tool": "nearby_amenities",
+            "error": "rate_limited",
+            "message": "Location service rate limit reached. Please try again shortly.",
+        }
+    except LocationTimeoutError:
+        return {
+            "tool": "nearby_amenities",
+            "error": "timeout",
+            "message": "Location lookup timed out. Please try again.",
+        }
+    except LocationAuthError:
+        return {
+            "tool": "nearby_amenities",
+            "error": "auth_error",
+            "message": "Nearby location service is temporarily unavailable.",
+        }
+    except (LocationNetworkError, LocationResponseError, LocationIntelligenceError) as exc:
+        logger.warning("Location intelligence error for '%s': %s", query_label, redact_secrets(str(exc)))
+        return {
+            "tool": "nearby_amenities",
+            "error": "provider_error",
+            "message": "Unable to complete the nearby location lookup right now.",
         }
 
 

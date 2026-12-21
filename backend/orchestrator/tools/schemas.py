@@ -638,19 +638,44 @@ class RecordConsentRequest(BaseModel):
 class NearbyAmenitiesRequest(BaseModel):
     """Input for the nearby_amenities tool.
 
-    Finds nearby points-of-interest around a property location using
-    the Mappls API.  The agent should supply the location name (which
-    will be geocoded) and optionally a list of amenity categories.
+    Finds nearby points-of-interest around a locality, project, or
+    previously displayed property using Geoapify location intelligence
+    (with legacy Mappls fallback when configured).
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    location: str = Field(
-        ...,
+    location: Optional[str] = Field(
+        default=None,
         min_length=1,
         description=(
-            "Location or address to search around, "
-            "e.g. 'Whitefield, Bengaluru'"
+            "Locality, landmark, or address to search around, "
+            "e.g. 'Whitefield, Bengaluru'. Optional when project_name, "
+            "property_reference, or prior location context is used."
+        ),
+    )
+
+    project_name: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Specific residential project or building name, "
+            "e.g. 'Prestige Shantiniketan'."
+        ),
+    )
+
+    city: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        description="City name when known, e.g. 'Bengaluru'.",
+    )
+
+    property_reference: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Reference to a previously shown property, such as 'first', "
+            "'second', 'property 3', 'last', 'this property', or a property ID."
         ),
     )
 
@@ -658,9 +683,9 @@ class NearbyAmenitiesRequest(BaseModel):
         default=None,
         description=(
             "Amenity categories to search for. "
-            "Options: hospital, school, metro, park, restaurant, "
-            "supermarket, atm, pharmacy, gym, mall, bus_stop, bank. "
-            "Defaults to a standard real-estate set if omitted."
+            "Options: hospital, clinic, pharmacy, school, college, university, "
+            "metro, railway, bus_stop, supermarket, mall, park, restaurant, "
+            "bank, atm, gym. Defaults to a standard real-estate set if omitted."
         ),
     )
 
@@ -669,17 +694,47 @@ class NearbyAmenitiesRequest(BaseModel):
         ge=100,
         le=50000,
         description=(
-            "Search radius in metres (default 3000). The map service "
-            "supports 500-10000 m; other values are adjusted and the "
-            "result reports the radius actually used."
+            "Search radius in metres (default 3000; supported range 100-10000 m "
+            "for location intelligence)."
         ),
     )
 
-    # Reject whitespace-only location.
+    limit: Optional[int] = Field(
+        default=5,
+        ge=1,
+        le=10,
+        description="Maximum nearby results to return per category (1-10, default 5).",
+    )
+
+    use_context: bool = Field(
+        default=True,
+        description=(
+            "Whether to reuse the conversation's previously resolved location "
+            "for follow-up amenity/radius queries when no new location is given."
+        ),
+    )
+
+    # Reject whitespace-only location/project_name/city/property_reference.
     _ws_location = field_validator(
         "location",
+        "project_name",
+        "city",
+        "property_reference",
         mode="before",
     )(_reject_whitespace)
+
+    @model_validator(mode="after")
+    def _ensure_location_source(self) -> "NearbyAmenitiesRequest":
+        if (
+            self.location is None
+            and self.project_name is None
+            and self.property_reference is None
+            and not self.use_context
+        ):
+            raise ValueError(
+                "Provide location, project_name, or property_reference when use_context is false."
+            )
+        return self
 
 
 __all__ = [

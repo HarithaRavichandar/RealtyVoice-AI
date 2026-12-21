@@ -54,8 +54,14 @@ TOOL_DESCRIPTIONS = {
         "0-100 match scores and criterion explanations."
     ),
     "nearby_amenities": (
-        "Find nearby hospitals, schools, metro, parks, or restaurants around "
-        "a location (e.g. 'Whitefield, Bengaluru')."
+        "Find nearby hospitals, schools, metro stations, parks, supermarkets, "
+        "pharmacies, banks, or other neighbourhood amenities around a locality, "
+        "landmark, residential project (project_name), previously displayed "
+        "property (property_reference such as 'first', 'second', 'property 3', "
+        "'last', 'this property'), or the prior conversation location context. "
+        "Use this ONLY for standalone nearby-place questions—never for "
+        "proximity-constrained property searches (e.g. '2 BHK near metro') or "
+        "internal building amenities (e.g. swimming pool, clubhouse)."
     ),
 }
 

@@ -29,6 +29,7 @@ from .models import (
     validate_distance,
 )
 from .precision import classify_precision, normalize_city_name, select_best_candidate
+from .runtime import close_location_service, get_location_service, reset_location_service
 from .service import BoundedTTLCache, LocationIntelligenceService, LocationRequestBudget
 
 __all__ = [
@@ -55,9 +56,12 @@ __all__ = [
     "ResolutionStatus",
     "UnsupportedAmenityCategoryError",
     "classify_precision",
+    "close_location_service",
+    "get_location_service",
     "normalize_amenity_category",
     "normalize_city_name",
     "redact_secrets",
+    "reset_location_service",
     "select_best_candidate",
     "validate_coordinates",
     "validate_distance",

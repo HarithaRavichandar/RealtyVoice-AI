@@ -5,7 +5,8 @@ import asyncio
 import logging
 import weakref
 from datetime import datetime
-from typing import Any, List, Optional
+from collections import OrderedDict
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..schemas.property_search import PropertySearchItem
+from .services.location_response import build_structured_nearby_payload
 
 from .providers.failures import (
     CUSTOMER_MESSAGES as FAILURE_CUSTOMER_MESSAGES,
@@ -77,6 +79,7 @@ class MessageResponse(BaseModel):
     role: str
     content: str
     created_at: datetime
+    nearby_amenities: Optional[Dict[str, Any]] = None
 
 
 # --------------------------------------------------
@@ -616,7 +619,11 @@ def get_conversation_state(
             detail="Conversation not found",
         )
 
-    requirements = CustomerRequirements.model_validate(conv.temp_requirements or {})
+    raw_reqs = conv.temp_requirements or {}
+    clean_reqs = {
+        k: v for k, v in raw_reqs.items() if not str(k).startswith("_")
+    } if isinstance(raw_reqs, dict) else {}
+    requirements = CustomerRequirements.model_validate(clean_reqs)
     tool_rows = (
         db.query(MessageModel)
         .filter(
@@ -814,12 +821,31 @@ def list_conversation_messages(
         conv.conversation_id,
     )
 
+    from ..models import Message as MessageModel
+    tool_rows = (
+        db.query(MessageModel.turn_id, MessageModel.tool_result)
+        .filter(
+            MessageModel.conversation_id == conv.conversation_id,
+            MessageModel.role == "tool",
+            MessageModel.tool_name == "nearby_amenities",
+        )
+        .order_by(MessageModel.message_id.asc())
+        .all()
+    )
+    nearby_by_turn: dict[int, Dict[str, Any]] = {}
+    for tid, tres in tool_rows:
+        if isinstance(tres, dict):
+            payload = build_structured_nearby_payload(tres)
+            if payload is not None:
+                nearby_by_turn[tid] = payload
+
     return [
         MessageResponse(
             turn_id=m.turn_id,
             role=m.role,
             content=m.content,
             created_at=m.created_at,
+            nearby_amenities=nearby_by_turn.get(m.turn_id) if m.role == "assistant" else None,
         )
         for m in messages
     ]
@@ -843,6 +869,10 @@ def _session_lock(session_id: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         locks[session_id] = lock
     return lock
+
+
+_TURN_IDEMPOTENCY_CACHE: OrderedDict[tuple[str, str], AgentResponse] = OrderedDict()
+_TURN_IDEMPOTENCY_MAX = 256
 
 
 @router.post(
@@ -870,7 +900,14 @@ async def agent_turn(
             detail="Conversation not found",
         )
 
+    req_id = (request.client_request_id or "").strip()
+    cache_key = (request.session_id, req_id) if req_id else None
+
     async with _session_lock(request.session_id):
+        if cache_key and cache_key in _TURN_IDEMPOTENCY_CACHE:
+            _TURN_IDEMPOTENCY_CACHE.move_to_end(cache_key)
+            return _TURN_IDEMPOTENCY_CACHE[cache_key]
+
         try:
             result = await run_agent_loop(
                 session=db,
@@ -896,6 +933,12 @@ async def agent_turn(
 
             db.commit()
             forget_live_credit_entries(db)
+
+            if cache_key:
+                _TURN_IDEMPOTENCY_CACHE[cache_key] = response
+                _TURN_IDEMPOTENCY_CACHE.move_to_end(cache_key)
+                while len(_TURN_IDEMPOTENCY_CACHE) > _TURN_IDEMPOTENCY_MAX:
+                    _TURN_IDEMPOTENCY_CACHE.popitem(last=False)
 
             return response
 

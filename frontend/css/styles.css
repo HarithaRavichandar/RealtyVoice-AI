@@ -2810,3 +2810,149 @@ body.app-body {
         transition-duration: 0.001ms !important;
     }
 }
+
+
+/* Phase 7I.4.3 — Compact Nearby Amenity Card */
+.amenity-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    color: var(--text-primary, #0f172a);
+}
+
+.amenity-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.amenity-title {
+    font-weight: 700;
+    font-size: 0.98rem;
+    color: #0f2942;
+}
+
+.amenity-radius {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #0d7377;
+    background: rgba(13, 115, 119, 0.1);
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+
+.amenity-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.amenity-group-label {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #475569;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+}
+
+.amenity-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-top: 1px solid rgba(15, 41, 66, 0.08);
+}
+
+.amenity-row {
+    padding: 7px 0;
+    border-bottom: 1px solid rgba(15, 41, 66, 0.08);
+}
+
+.amenity-row-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.amenity-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.amenity-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #0d7377;
+    flex-shrink: 0;
+}
+
+.amenity-name {
+    font-weight: 500;
+    font-size: 0.92rem;
+    color: #0f172a;
+    word-break: break-word;
+}
+
+.amenity-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.amenity-distance {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    font-size: 0.86rem;
+    color: #0f2942;
+    white-space: nowrap;
+}
+
+.amenity-address-toggle {
+    border: 1px solid rgba(13, 115, 119, 0.28);
+    background: transparent;
+    color: #0d7377;
+    font-size: 0.74rem;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.amenity-address-toggle:hover,
+.amenity-address-toggle:focus-visible {
+    background: rgba(13, 115, 119, 0.1);
+    outline: 2px solid #0d7377;
+    outline-offset: 1px;
+}
+
+.amenity-address-detail {
+    margin-top: 4px;
+    padding-left: 24px;
+    font-size: 0.8rem;
+    color: #475569;
+    line-height: 1.35;
+}
+
+.amenity-footer {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.76rem;
+    color: #64748b;
+}
+
+@media (max-width: 600px) {
+    .amenity-row-main {
+        align-items: flex-start;
+    }
+    .amenity-right {
+        gap: 6px;
+    }
+}

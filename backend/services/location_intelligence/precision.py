@@ -197,6 +197,21 @@ def select_best_candidate(
     scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
     top_rank, top_conf, top_cand = scored[0]
 
+    # Project queries must not silently downgrade to locality-only results without permission.
+    if (
+        expected_project_name
+        and expected_project_name.strip()
+        and top_cand.precision in {LocationPrecision.LOCALITY, LocationPrecision.CITY}
+    ):
+        return LocationResolution(
+            status=ResolutionStatus.UNRESOLVED,
+            query=query,
+            candidates=tuple(enriched),
+            precision=LocationPrecision.UNKNOWN,
+            provider=provider,
+            reason="project_downgrade_requires_confirmation",
+        )
+
     # Ambiguity detection: another valid candidate at the same precision rank with
     # nearly identical confidence (>= top - 0.05) located > 1,500m away.
     for rank, conf, other in scored[1:]:

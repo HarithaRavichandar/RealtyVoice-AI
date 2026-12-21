@@ -231,9 +231,16 @@ const MAX_RECORDING_SECONDS = 30;
 const MIN_RECORDING_SECONDS = 0.6;
 const STT_TIMEOUT_MS = 30000;
 const TTS_TIMEOUT_MS = 30000;
+const SPEECH_START_CONFIRM_MS = 150;
+const MIN_SPEECH_MS = 300;
+const END_OF_SPEECH_SILENCE_MS = 1500;
+const INITIAL_INACTIVITY_TIMEOUT_MS = 10000;
+const PLAYBACK_COOLDOWN_MS = 600;
+const VAD_POLL_INTERVAL_MS = 50;
 let recordingTimer = null;
 let recordingStopTimeout = null;
 let recordingStartedAt = 0;
+let vadPollTimer = null;
 
 // Spoken replies are sent to text-to-speech in short segments.
 const TTS_SEGMENT_CHARS = 450;
@@ -479,15 +486,241 @@ function createTextElement(tag, className, text) {
 // 5. CHAT MESSAGE RENDERING
 // ==================================================
 
-function renderMessage(message, sender = "assistant") {
-    if (!chatContainer || !hasValue(message)) return;
+const renderedMessageIds = new Set();
+
+function resetRenderedMessages() {
+    renderedMessageIds.clear();
+    if (chatContainer) {
+        chatContainer.replaceChildren();
+    }
+}
+
+function createAmenityCategoryIcon(category) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("aria-hidden", "true");
+    svg.classList.add("amenity-icon-svg");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("fill", "currentColor");
+    const cat = String(category || "").toLowerCase();
+    if (cat.includes("hospital") || cat.includes("clinic") || cat.includes("pharmac")) {
+        path.setAttribute("d", "M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm-2 10h-4v4h-2v-4H7v-2h4V7h2v4h4v2z");
+    } else if (cat.includes("school") || cat.includes("college") || cat.includes("universit")) {
+        path.setAttribute("d", "M12 3L1 9l4 2.18v6L12 21l7-3.82v-6l2-1.09V17h2V9L12 3zm6.82 6L12 12.72 5.18 9 12 5.28 18.82 9zM17 15.99l-5 2.73-5-2.73v-3.72L12 15l5-2.73v3.72z");
+    } else if (cat.includes("metro") || cat.includes("rail") || cat.includes("bus")) {
+        path.setAttribute("d", "M12 2c-4 0-8 .5-8 4v9.5A3.5 3.5 0 0 0 7.5 19L6 20.5v.5h2l2-2h4l2 2h2v-.5L16.5 19a3.5 3.5 0 0 0 3.5-3.5V6c0-3.5-4-4-8-4zM7.5 17a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3.5-7H6V6h5v4zm5.5 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm1.5-7h-5V6h5v4z");
+    } else if (cat.includes("park")) {
+        path.setAttribute("d", "M17 12h2L12 2 5 12h2l-3 5h7v5h2v-5h7l-3-5z");
+    } else {
+        path.setAttribute("d", "M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z");
+    }
+    svg.appendChild(path);
+    return svg;
+}
+
+function renderStructuredAmenityCard(payload) {
+    const card = document.createElement("div");
+    card.className = "amenity-card";
+
+    const header = document.createElement("div");
+    header.className = "amenity-header";
+    const title = document.createElement("div");
+    title.className = "amenity-title";
+    title.textContent = payload.title || "Nearby amenities";
+    header.appendChild(title);
+    if (payload.radius_label) {
+        const radius = document.createElement("span");
+        radius.className = "amenity-radius";
+        radius.textContent = payload.radius_label;
+        header.appendChild(radius);
+    }
+    card.appendChild(header);
+
+    const groups = Array.isArray(payload.groups) ? payload.groups : [];
+    groups.forEach((group) => {
+        const groupEl = document.createElement("div");
+        groupEl.className = "amenity-group";
+
+        if (groups.length > 1 && group.display_label) {
+            const label = document.createElement("div");
+            label.className = "amenity-group-label";
+            label.textContent = group.display_label;
+            groupEl.appendChild(label);
+        }
+
+        if (group.error) {
+            const errEl = document.createElement("div");
+            errEl.className = "amenity-empty";
+            errEl.textContent = group.error;
+            groupEl.appendChild(errEl);
+            card.appendChild(groupEl);
+            return;
+        }
+
+        const items = Array.isArray(group.items) ? group.items : [];
+        if (items.length === 0) {
+            const emptyEl = document.createElement("div");
+            emptyEl.className = "amenity-empty";
+            emptyEl.textContent = `No matching ${(group.display_label || "places").toLowerCase()} found.`;
+            groupEl.appendChild(emptyEl);
+            card.appendChild(groupEl);
+            return;
+        }
+
+        const list = document.createElement("ul");
+        list.className = "amenity-list";
+        items.forEach((item) => {
+            const li = document.createElement("li");
+            li.className = "amenity-row";
+
+            const main = document.createElement("div");
+            main.className = "amenity-row-main";
+
+            const left = document.createElement("div");
+            left.className = "amenity-left";
+            const iconWrap = document.createElement("span");
+            iconWrap.className = "amenity-icon";
+            iconWrap.appendChild(createAmenityCategoryIcon(group.category));
+            left.appendChild(iconWrap);
+
+            const nameEl = document.createElement("span");
+            nameEl.className = "amenity-name";
+            nameEl.textContent = item.name || "Place";
+            left.appendChild(nameEl);
+
+            main.appendChild(left);
+
+            const right = document.createElement("div");
+            right.className = "amenity-right";
+            const distEl = document.createElement("span");
+            distEl.className = "amenity-distance";
+            distEl.textContent = item.distance || "";
+            right.appendChild(distEl);
+
+            if (item.address) {
+                const toggle = document.createElement("button");
+                toggle.type = "button";
+                toggle.className = "amenity-address-toggle";
+                toggle.setAttribute("aria-expanded", "false");
+                toggle.textContent = "Address";
+
+                const detail = document.createElement("div");
+                detail.className = "amenity-address-detail";
+                detail.hidden = true;
+                detail.textContent = item.address;
+
+                toggle.addEventListener("click", () => {
+                    const expanded = toggle.getAttribute("aria-expanded") === "true";
+                    toggle.setAttribute("aria-expanded", expanded ? "false" : "true");
+                    detail.hidden = expanded;
+                    toggle.textContent = expanded ? "Address" : "Hide";
+                });
+
+                right.appendChild(toggle);
+                main.appendChild(right);
+                li.appendChild(main);
+                li.appendChild(detail);
+            } else {
+                main.appendChild(right);
+                li.appendChild(main);
+            }
+
+            list.appendChild(li);
+        });
+        groupEl.appendChild(list);
+        card.appendChild(groupEl);
+    });
+
+    if (payload.disclaimer || payload.attribution) {
+        const footer = document.createElement("div");
+        footer.className = "amenity-footer";
+        if (payload.disclaimer) {
+            const disc = document.createElement("div");
+            disc.className = "amenity-disclaimer";
+            disc.textContent = payload.disclaimer;
+            footer.appendChild(disc);
+        }
+        if (payload.attribution) {
+            const attr = document.createElement("div");
+            attr.className = "amenity-attribution";
+            attr.textContent = payload.attribution;
+            footer.appendChild(attr);
+        }
+        card.appendChild(footer);
+    }
+
+    return card;
+}
+
+function parseStructuredAmenityFromText(text) {
+    if (typeof text !== "string" || !text.startsWith("Nearby amenities around ")) return null;
+    const lines = text.split(/\r?\n/);
+    const headerMatch = lines[0].match(/^Nearby amenities around (.+?) \(within ([^)]+)\):$/);
+    if (!headerMatch) return null;
+    const originLabel = headerMatch[1].trim();
+    const radiusLabel = `Within ${headerMatch[2].trim()}`;
+    const groups = [];
+    let currentGroup = null;
+    let disclaimer = "";
+    let attribution = "";
+
+    for (let i = 1; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        const catMatch = line.match(/^\*\*([^*]+)\*\*:$/);
+        if (catMatch) {
+            currentGroup = { category: catMatch[1].toLowerCase().replace(/\s+/g, "_"), display_label: catMatch[1], items: [] };
+            groups.push(currentGroup);
+            continue;
+        }
+        const itemMatch = line.match(/^\d+\.\s+(.+?)\s+—\s+([^\s(]+(?:\s+[^\s(]+)?)(?:\s+\((.+)\))?$/);
+        if (itemMatch && currentGroup) {
+            currentGroup.items.push({
+                name: itemMatch[1].trim(),
+                distance: itemMatch[2].trim(),
+                address: (itemMatch[3] || "").trim(),
+            });
+            continue;
+        }
+        if (line.startsWith("Straight-line distances")) {
+            disclaimer = line;
+        } else if (line.startsWith("Location data:")) {
+            attribution = line;
+        }
+    }
+    if (groups.length === 0) return null;
+    const title = groups.length === 1 ? `${groups[0].display_label} near ${originLabel}` : `Nearby amenities around ${originLabel}`;
+    return { title, radius_label: radiusLabel, disclaimer, attribution, groups };
+}
+
+function renderMessage(message, sender = "assistant", options = {}) {
+    if (!chatContainer) return;
+    const nearbyAmenities = (options && options.nearbyAmenities)
+        || (sender === "assistant" ? parseStructuredAmenityFromText(message) : null);
+    if (!hasValue(message) && !nearbyAmenities) return;
+
+    const msgKey = options && options.dedupeKey ? String(options.dedupeKey) : null;
+    if (msgKey && renderedMessageIds.has(msgKey)) {
+        return;
+    }
+    if (msgKey) {
+        renderedMessageIds.add(msgKey);
+    }
 
     showChat();
 
     const bubble = document.createElement("div");
     bubble.className = sender === "user" ? "bubble user" : "bubble assistant";
+    if (msgKey) {
+        bubble.setAttribute("data-message-key", msgKey);
+    }
 
-    if (sender === "assistant") {
+    if (sender === "assistant" && nearbyAmenities && Array.isArray(nearbyAmenities.groups)) {
+        bubble.appendChild(renderStructuredAmenityCard(nearbyAmenities));
+    } else if (sender === "assistant") {
         // Parse markdown safely without using innerHTML.
         const contentEl = parseMarkdown(message);
         bubble.appendChild(contentEl);
@@ -889,8 +1122,8 @@ function clearContactFormInputs() {
 function resetConversationUI() {
     activeBusyToken += 1;
     busy = false;
+    resetRenderedMessages();
     if (chatContainer) {
-        chatContainer.replaceChildren();
         chatContainer.hidden = true;
     }
     if (welcomeSection) {
@@ -960,9 +1193,7 @@ async function restoreConversation(storedSession) {
     sessionId = state.session_id || storedSession;
     hideSessionBanner();
 
-    if (chatContainer) {
-        chatContainer.replaceChildren();
-    }
+    resetRenderedMessages();
 
     const visibleMessages = Array.isArray(messages)
         ? messages.filter((m) => m && (m.role === "customer" || m.role === "assistant"))
@@ -970,7 +1201,10 @@ async function restoreConversation(storedSession) {
 
     if (visibleMessages.length > 0) {
         visibleMessages.forEach((m) => {
-            renderMessage(m.content, m.role === "customer" ? "user" : "assistant");
+            renderMessage(m.content, m.role === "customer" ? "user" : "assistant", {
+                dedupeKey: m.turn_id !== undefined && m.turn_id !== null ? `${m.turn_id}:${m.role}` : null,
+                nearbyAmenities: m.nearby_amenities,
+            });
         });
         hasUserActivity = true;
     } else if (welcomeSection) {
@@ -1982,11 +2216,14 @@ async function reconcileSessionState({ includeMessages = false } = {}) {
             const messages = await msgResp.json();
             if (gen !== sessionGeneration) return { ok: false };
             if (chatContainer && Array.isArray(messages)) {
-                chatContainer.replaceChildren();
+                resetRenderedMessages();
                 messages
                     .filter((m) => m && (m.role === "customer" || m.role === "assistant"))
                     .forEach((m) => {
-                        renderMessage(m.content, m.role === "customer" ? "user" : "assistant");
+                        renderMessage(m.content, m.role === "customer" ? "user" : "assistant", {
+                            dedupeKey: m.turn_id !== undefined && m.turn_id !== null ? `${m.turn_id}:${m.role}` : null,
+                            nearbyAmenities: m.nearby_amenities,
+                        });
                     });
             }
         }
@@ -2050,6 +2287,7 @@ async function performCustomerAction(payload) {
     }
 
     const requestGen = sessionGeneration;
+    const clientRequestId = generateClientRequestId();
     const myBusyToken = ++activeBusyToken;
     busy = true;
     updateSendButton();
@@ -3303,16 +3541,27 @@ function renderProperties(properties, liveListings, matchSummaries, meta = {}) {
 // 12. AGENT API REQUEST
 // ==================================================
 
-async function requestAgentResponse(message) {
+function generateClientRequestId() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return crypto.randomUUID();
+    }
+    return `turn-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function requestAgentResponse(message, clientRequestId = null) {
+    const payload = {
+        session_id: sessionId,
+        message: message
+    };
+    if (clientRequestId) {
+        payload.client_request_id = clientRequestId;
+    }
     return fetchWithTimeout("/api/agent/turn", {
         method: "POST",
         headers: {
             "Content-Type": "application/json"
         },
-        body: JSON.stringify({
-            session_id: sessionId,
-            message: message
-        })
+        body: JSON.stringify(payload)
     }, AGENT_TIMEOUT_MS);
 }
 
@@ -3341,6 +3590,7 @@ async function sendMessage(message, { fromVoice = false } = {}) {
     }
 
     const requestGen = sessionGeneration;
+    const clientRequestId = generateClientRequestId();
     const myBusyToken = ++activeBusyToken;
     busy = true;
 
@@ -3368,7 +3618,7 @@ async function sendMessage(message, { fromVoice = false } = {}) {
         if (requestGen !== sessionGeneration) return null;
 
         // Initial request.
-        let response = await requestAgentResponse(cleanMessage);
+        let response = await requestAgentResponse(cleanMessage, clientRequestId);
 
         if (requestGen !== sessionGeneration) return null;
 
@@ -3387,7 +3637,7 @@ async function sendMessage(message, { fromVoice = false } = {}) {
             if (requestGen !== sessionGeneration) return null;
 
             // Retry the original message exactly once.
-            response = await requestAgentResponse(cleanMessage);
+            response = await requestAgentResponse(cleanMessage, clientRequestId);
         }
 
         if (requestGen !== sessionGeneration) return null;
@@ -3423,7 +3673,12 @@ async function sendMessage(message, { fromVoice = false } = {}) {
         hideTypingIndicator();
 
         // Assistant reply.
-        renderMessage(data.reply, "assistant");
+        const nearbyPayload = (data.search_outcome && data.search_outcome.nearby_amenities)
+            || data.nearby_amenities
+            || null;
+        renderMessage(data.reply, "assistant", {
+            nearbyAmenities: nearbyPayload,
+        });
 
         // Callback status card (if applicable).
         renderCallbackStatus(data);
@@ -3799,7 +4054,120 @@ let voiceAudioCtx = null;
 let voiceAnalyser = null;
 let voiceVisualizerRaf = null;
 
+function computeRmsEnergy(samples) {
+    if (!samples || !samples.length) return 0;
+    let sumSq = 0;
+    const isFloat = samples instanceof Float32Array;
+    for (let i = 0; i < samples.length; i += 1) {
+        const normalized = isFloat ? samples[i] : (samples[i] - 128) / 128;
+        sumSq += normalized * normalized;
+    }
+    return Math.sqrt(sumSq / samples.length);
+}
+
+function createVoiceActivityDetector({
+    speechStartConfirmMs = SPEECH_START_CONFIRM_MS,
+    minSpeechMs = MIN_SPEECH_MS,
+    endOfSpeechSilenceMs = END_OF_SPEECH_SILENCE_MS,
+    inactivityTimeoutMs = INITIAL_INACTIVITY_TIMEOUT_MS,
+    nowFn = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now()),
+    onSpeechDetected = null,
+    onEndOfSpeech = null,
+    onInactivityTimeout = null,
+} = {}) {
+    const startedAt = nowFn();
+    let noiseFloor = 0.008;
+    let frameCount = 0;
+    let onsetCandidateAt = null;
+    let speechActive = false;
+    let speechStartedAt = null;
+    let lastSpeechAt = null;
+    let speechConfirmed = false;
+    let completed = false;
+
+    return {
+        processRms(rms) {
+            if (completed) return { state: "completed", rms };
+            const now = nowFn();
+            const val = Number.isFinite(rms) && rms >= 0 ? rms : 0;
+
+            const onsetThreshold = Math.max(0.018, noiseFloor * 2.4 + 0.008);
+            const releaseThreshold = Math.max(0.012, noiseFloor * 1.6 + 0.004);
+
+            if (!speechActive) {
+                // Adapt ambient noise floor during pre-speech frames.
+                if (val < onsetThreshold || frameCount < 5) {
+                    const alpha = frameCount < 5 ? 0.3 : 0.08;
+                    noiseFloor = noiseFloor * (1 - alpha) + val * alpha;
+                }
+                frameCount += 1;
+
+                if (val >= onsetThreshold) {
+                    if (onsetCandidateAt === null) onsetCandidateAt = now;
+                    if (now - onsetCandidateAt >= speechStartConfirmMs) {
+                        speechActive = true;
+                        speechStartedAt = onsetCandidateAt;
+                        lastSpeechAt = now;
+                        if (typeof onSpeechDetected === "function") {
+                            onSpeechDetected({ rms: val, noiseFloor });
+                        }
+                    }
+                } else {
+                    onsetCandidateAt = null;
+                    if (now - startedAt >= inactivityTimeoutMs) {
+                        completed = true;
+                        if (typeof onInactivityTimeout === "function") {
+                            onInactivityTimeout();
+                        }
+                        return { state: "inactivity_timeout", rms: val, noiseFloor };
+                    }
+                }
+            } else {
+                if (val >= releaseThreshold) {
+                    lastSpeechAt = now;
+                }
+                if (!speechConfirmed && speechStartedAt !== null && lastSpeechAt !== null) {
+                    if (lastSpeechAt - speechStartedAt >= minSpeechMs) {
+                        speechConfirmed = true;
+                    }
+                }
+                if (speechConfirmed && lastSpeechAt !== null && now - lastSpeechAt >= endOfSpeechSilenceMs) {
+                    completed = true;
+                    if (typeof onEndOfSpeech === "function") {
+                        onEndOfSpeech({ rms: val, noiseFloor });
+                    }
+                    return { state: "end_of_speech", rms: val, noiseFloor };
+                }
+                if (!speechConfirmed && lastSpeechAt !== null && now - lastSpeechAt >= endOfSpeechSilenceMs) {
+                    // Brief transient noise that never reached MIN_SPEECH_MS: reset to pre-speech.
+                    speechActive = false;
+                    onsetCandidateAt = null;
+                    speechStartedAt = null;
+                    lastSpeechAt = null;
+                }
+            }
+
+            return {
+                state: speechConfirmed ? "speaking" : (speechActive ? "onset" : "silence"),
+                rms: val,
+                noiseFloor,
+                speechConfirmed,
+            };
+        },
+        getState() {
+            return { speechActive, speechConfirmed, completed, noiseFloor };
+        },
+        reset() {
+            completed = true;
+        },
+    };
+}
+
 function stopAudioVisualizer() {
+    if (vadPollTimer !== null) {
+        clearInterval(vadPollTimer);
+        vadPollTimer = null;
+    }
     if (voiceVisualizerRaf !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(voiceVisualizerRaf);
     }
@@ -3816,37 +4184,59 @@ function stopAudioVisualizer() {
     }
 }
 
-function startAudioVisualizer(stream) {
+function startAudioVisualizer(stream, vadDetector = null) {
     stopAudioVisualizer();
-    if (!stream || !voiceVisualizerEl) return;
+    if (!stream) return;
     if (typeof window === "undefined") return;
-    if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        return;
-    }
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (typeof AudioCtx !== "function" || typeof requestAnimationFrame !== "function") return;
+    if (typeof AudioCtx !== "function") return;
     try {
         voiceAudioCtx = new AudioCtx();
         const source = voiceAudioCtx.createMediaStreamSource(stream);
         voiceAnalyser = voiceAudioCtx.createAnalyser();
-        voiceAnalyser.fftSize = 64;
+        voiceAnalyser.fftSize = 256;
         source.connect(voiceAnalyser);
-        const data = new Uint8Array(voiceAnalyser.frequencyBinCount);
-        const bars = Array.from(voiceVisualizerEl.children || []);
-        const tick = () => {
-            if (!voiceAnalyser || voiceState !== "listening") {
-                stopAudioVisualizer();
-                return;
-            }
-            voiceAnalyser.getByteFrequencyData(data);
-            bars.forEach((bar, i) => {
-                const sample = data[(i * 2) % data.length] || 0;
-                const level = Math.max(0.2, Math.min(1, sample / 180));
-                if (bar && bar.style) bar.style.setProperty("--bar-level", level.toFixed(2));
-            });
+
+        if (vadDetector) {
+            const timeSamples = new Uint8Array(voiceAnalyser.fftSize);
+            vadPollTimer = setInterval(() => {
+                if (!voiceAnalyser || voiceState !== "listening") {
+                    if (vadPollTimer !== null) {
+                        clearInterval(vadPollTimer);
+                        vadPollTimer = null;
+                    }
+                    return;
+                }
+                if (typeof voiceAnalyser.getByteTimeDomainData === "function") {
+                    voiceAnalyser.getByteTimeDomainData(timeSamples);
+                    vadDetector.processRms(computeRmsEnergy(timeSamples));
+                }
+            }, VAD_POLL_INTERVAL_MS);
+        }
+
+        const reducedMotion = typeof window.matchMedia === "function"
+            && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (!reducedMotion && voiceVisualizerEl && typeof requestAnimationFrame === "function") {
+            const data = new Uint8Array(voiceAnalyser.frequencyBinCount);
+            const bars = Array.from(voiceVisualizerEl.children || []);
+            const tick = () => {
+                if (!voiceAnalyser || voiceState !== "listening") {
+                    if (voiceVisualizerRaf !== null) {
+                        cancelAnimationFrame(voiceVisualizerRaf);
+                        voiceVisualizerRaf = null;
+                    }
+                    return;
+                }
+                voiceAnalyser.getByteFrequencyData(data);
+                bars.forEach((bar, i) => {
+                    const sample = data[(i * 2) % data.length] || 0;
+                    const level = Math.max(0.2, Math.min(1, sample / 180));
+                    if (bar && bar.style) bar.style.setProperty("--bar-level", level.toFixed(2));
+                });
+                voiceVisualizerRaf = requestAnimationFrame(tick);
+            };
             voiceVisualizerRaf = requestAnimationFrame(tick);
-        };
-        voiceVisualizerRaf = requestAnimationFrame(tick);
+        }
     } catch {
         stopAudioVisualizer();
     }
@@ -4239,7 +4629,10 @@ function stopHandsFree(reason) {
 }
 
 async function startListening() {
-    if (busy || (voiceState !== "idle" && voiceState !== "speaking")) {
+    if (busy || playbackState === "paused" || (voiceState !== "idle" && voiceState !== "speaking")) {
+        return;
+    }
+    if (typeof document !== "undefined" && document.hidden === true) {
         return;
     }
     if (
@@ -4270,7 +4663,22 @@ async function startListening() {
     transitionVoiceState("requesting_microphone", "Requesting microphone permission…");
 
     try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        let stream;
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true,
+                },
+            });
+        } catch (constraintErr) {
+            if (constraintErr && (constraintErr.name === "OverconstrainedError" || constraintErr.name === "TypeError")) {
+                stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            } else {
+                throw constraintErr;
+            }
+        }
 
         // If cancelled or session changed while permission dialog was open, stop tracks immediately.
         if (opToken !== voiceOpToken || gen !== sessionGeneration || voiceState !== "requesting_microphone") {
@@ -4283,13 +4691,75 @@ async function startListening() {
         }
 
         activeStream = stream;
-        startAudioVisualizer(stream);
         audioChunks = [];
 
         const mimeType = selectRecordingMimeType();
         const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : {});
         mediaRecorder = recorder;
         let recorderHandled = false;
+        let speechDetectedInUtterance = false;
+
+        const finalizeRecording = ({ discardReason = null } = {}) => {
+            if (recorderHandled) return;
+            recorderHandled = true;
+            releaseActiveStream();
+            clearRecordingTimers();
+
+            const recordedChunks = audioChunks.slice();
+            const recMime = recorder.mimeType || mimeType || "";
+            if (mediaRecorder === recorder) mediaRecorder = null;
+            audioChunks = [];
+
+            if (discardReason === "inactivity") {
+                stopHandsFree("No speech detected. Hands-free listening paused.");
+                setVoiceState("idle");
+                return;
+            }
+
+            if (discardCurrentRecording || opToken !== voiceOpToken || gen !== sessionGeneration) {
+                return;
+            }
+
+            const seconds = (Date.now() - recordingStartedAt) / 1000;
+            const audioBlob = new Blob(recordedChunks, recMime ? { type: recMime } : {});
+
+            if (audioBlob.size > 0 && seconds >= MIN_RECORDING_SECONDS) {
+                processVoiceInput(audioBlob, opToken, gen);
+            } else {
+                showToast(voiceErrorMessage(400), "error");
+                handleEmptyTranscript();
+                setVoiceState("idle");
+            }
+        };
+
+        const vadDetector = handsFree
+            ? createVoiceActivityDetector({
+                onSpeechDetected: () => {
+                    speechDetectedInUtterance = true;
+                    if (opToken === voiceOpToken && voiceState === "listening") {
+                        setVoiceState("listening", "Listening — pause when you're finished");
+                    }
+                },
+                onEndOfSpeech: () => {
+                    if (opToken !== voiceOpToken || gen !== sessionGeneration || recorderHandled) return;
+                    if (recorder.state === "recording") {
+                        recorder.stop();
+                    } else {
+                        finalizeRecording();
+                    }
+                },
+                onInactivityTimeout: () => {
+                    if (opToken !== voiceOpToken || gen !== sessionGeneration || recorderHandled) return;
+                    discardCurrentRecording = true;
+                    if (recorder.state === "recording") {
+                        try { recorder.stop(); } catch {}
+                    }
+                    finalizeRecording({ discardReason: "inactivity" });
+                },
+            })
+            : null;
+
+        startAudioVisualizer(stream, vadDetector);
 
         recorder.addEventListener("dataavailable", (event) => {
             if (event && event.data && event.data.size > 0) {
@@ -4312,45 +4782,33 @@ async function startListening() {
         });
 
         recorder.addEventListener("stop", () => {
-            if (recorderHandled) return;
-            recorderHandled = true;
-
-            releaseActiveStream();
-            clearRecordingTimers();
-
-            const recordedChunks = audioChunks.slice();
-            const recMime = recorder.mimeType || mimeType || "";
-            if (mediaRecorder === recorder) mediaRecorder = null;
-            audioChunks = [];
-
-            if (discardCurrentRecording || opToken !== voiceOpToken || gen !== sessionGeneration) {
-                return;
-            }
-
-            const seconds = (Date.now() - recordingStartedAt) / 1000;
-            const audioBlob = new Blob(recordedChunks, recMime ? { type: recMime } : {});
-
-            if (audioBlob.size > 0 && seconds >= MIN_RECORDING_SECONDS) {
-                processVoiceInput(audioBlob, opToken, gen);
-            } else {
-                showToast(voiceErrorMessage(400), "error");
-                handleEmptyTranscript();
-                setVoiceState("idle");
-            }
+            finalizeRecording();
         });
 
         recordingStartedAt = Date.now();
         recorder.start();
-        transitionVoiceState("listening", `Listening… 0:00 — tap to stop (max ${MAX_RECORDING_SECONDS}s)`);
+        const initialPrompt = handsFree
+            ? "Listening — speak naturally"
+            : `Listening… 0:00 — tap to stop (max ${MAX_RECORDING_SECONDS}s)`;
+        transitionVoiceState("listening", initialPrompt);
 
         recordingTimer = setInterval(() => {
             const elapsed = (Date.now() - recordingStartedAt) / 1000;
 
             if (opToken === voiceOpToken && voiceState === "listening") {
-                setVoiceState(
-                    "listening",
-                    `Listening… ${formatDuration(elapsed)} — tap to stop`
-                );
+                if (handsFree) {
+                    setVoiceState(
+                        "listening",
+                        speechDetectedInUtterance
+                            ? "Listening — pause when you're finished"
+                            : "Listening — speak naturally"
+                    );
+                } else {
+                    setVoiceState(
+                        "listening",
+                        `Listening… ${formatDuration(elapsed)} — tap to stop`
+                    );
+                }
             }
         }, 250);
 
@@ -4399,7 +4857,7 @@ function handleEmptyTranscript() {
 }
 
 function resumeHandsFree(opToken = voiceOpToken, gen = sessionGeneration) {
-    if (!handsFree || voiceState !== "idle") return;
+    if (!handsFree || voiceState !== "idle" || playbackState !== "idle") return;
     if (opToken !== voiceOpToken || gen !== sessionGeneration) return;
     if (typeof document !== "undefined" && document.hidden === true) return;
 
@@ -4409,6 +4867,7 @@ function resumeHandsFree(opToken = voiceOpToken, gen = sessionGeneration) {
         if (
             handsFree &&
             voiceState === "idle" &&
+            playbackState === "idle" &&
             !busy &&
             opToken === voiceOpToken &&
             gen === sessionGeneration &&
@@ -4416,7 +4875,7 @@ function resumeHandsFree(opToken = voiceOpToken, gen = sessionGeneration) {
         ) {
             startListening();
         }
-    }, 500);
+    }, PLAYBACK_COOLDOWN_MS);
 }
 
 async function processVoiceInput(audioBlob, opToken = voiceOpToken, gen = sessionGeneration) {
@@ -4431,7 +4890,7 @@ async function processVoiceInput(audioBlob, opToken = voiceOpToken, gen = sessio
         return;
     }
 
-    transitionVoiceState("transcribing", "Transcribing…");
+    transitionVoiceState("transcribing", "Processing your voice…");
 
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     sttAbortController = controller;
@@ -4480,7 +4939,7 @@ async function processVoiceInput(audioBlob, opToken = voiceOpToken, gen = sessio
         emptyTranscriptStreak = 0;
 
         // Step 2: Send transcript to the agent (reuse sendMessage).
-        transitionVoiceState("processing", "Processing…");
+        transitionVoiceState("processing", "Thinking…");
         const agentData = await sendMessage(transcript, { fromVoice: true });
 
         if (opToken !== voiceOpToken || gen !== sessionGeneration) {
@@ -4658,6 +5117,12 @@ function switchView(viewKey) {
 
     if (target === "compare") {
         renderCompareView();
+    }
+    if (target !== "assistant" && target !== "home") {
+        if (handsFree || voiceState === "listening" || voiceState === "requesting_microphone") {
+            stopHandsFree();
+            cleanupVoiceResources("Navigation stopped voice listening");
+        }
     }
     closeMobileDrawer();
 }
@@ -5108,7 +5573,16 @@ if (typeof module !== "undefined" && module.exports) {
         cleanupVoiceResources,
         stopCurrentAudio,
         stopListening,
+        computeRmsEnergy,
+        createVoiceActivityDetector,
+        SPEECH_START_CONFIRM_MS,
+        MIN_SPEECH_MS,
+        END_OF_SPEECH_SILENCE_MS,
+        INITIAL_INACTIVITY_TIMEOUT_MS,
+        PLAYBACK_COOLDOWN_MS,
         processVoiceInput,
+        renderMessage,
+        restoreConversation,
         speakText,
         replayLastReply,
         handleMicClick,
