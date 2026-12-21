@@ -242,6 +242,29 @@ PROVIDER_DAILY_CREDIT_LIMIT = _non_negative_int_env("PROVIDER_DAILY_CREDIT_LIMIT
 # Providers searched at the same time, and the wait for each one, in seconds.
 PROVIDER_MAX_CONCURRENCY = max(1, _non_negative_int_env("PROVIDER_MAX_CONCURRENCY", 3))
 
+# ---------------------------------------------------------------------------
+# Location intelligence (Geoapify primary, Mappls preserved)
+# ---------------------------------------------------------------------------
+
+GEOAPIFY_API_KEY = os.getenv("GEOAPIFY_API_KEY", "").strip()
+GEOAPIFY_ENABLED = _bool_env("GEOAPIFY_ENABLED", False)
+LOCATION_INTELLIGENCE_ENABLED = _bool_env("LOCATION_INTELLIGENCE_ENABLED", False)
+LOCATION_PRIMARY_PROVIDER = (
+    os.getenv("LOCATION_PRIMARY_PROVIDER", "geoapify").strip().lower() or "geoapify"
+)
+LOCATION_FALLBACK_PROVIDER = (
+    os.getenv("LOCATION_FALLBACK_PROVIDER", "none").strip().lower() or "none"
+)
+LOCATION_REQUEST_TIMEOUT_SECONDS = _positive_int_env("LOCATION_REQUEST_TIMEOUT_SECONDS", 10)
+LOCATION_MAX_REQUESTS_PER_CONVERSATION = _non_negative_int_env(
+    "LOCATION_MAX_REQUESTS_PER_CONVERSATION", 5
+)
+LOCATION_DEFAULT_RADIUS_METERS = _positive_int_env("LOCATION_DEFAULT_RADIUS_METERS", 3000)
+LOCATION_MAX_RADIUS_METERS = _positive_int_env("LOCATION_MAX_RADIUS_METERS", 10000)
+LOCATION_CACHE_ENABLED = _bool_env("LOCATION_CACHE_ENABLED", True)
+LOCATION_CACHE_TTL_SECONDS = _non_negative_int_env("LOCATION_CACHE_TTL_SECONDS", 900)
+LOCATION_CACHE_MAX_ENTRIES = _positive_int_env("LOCATION_CACHE_MAX_ENTRIES", 512)
+
 __all__ = [
     "PROJECT_ROOT",
     "DATA_DIR",
@@ -290,6 +313,18 @@ __all__ = [
     "SQUAREYARDS_LOCALITY_NEGATIVE_TTL_SECONDS",
     "PROVIDER_DAILY_CREDIT_LIMIT",
     "PROVIDER_MAX_CONCURRENCY",
+    "GEOAPIFY_API_KEY",
+    "GEOAPIFY_ENABLED",
+    "LOCATION_INTELLIGENCE_ENABLED",
+    "LOCATION_PRIMARY_PROVIDER",
+    "LOCATION_FALLBACK_PROVIDER",
+    "LOCATION_REQUEST_TIMEOUT_SECONDS",
+    "LOCATION_MAX_REQUESTS_PER_CONVERSATION",
+    "LOCATION_DEFAULT_RADIUS_METERS",
+    "LOCATION_MAX_RADIUS_METERS",
+    "LOCATION_CACHE_ENABLED",
+    "LOCATION_CACHE_TTL_SECONDS",
+    "LOCATION_CACHE_MAX_ENTRIES",
     "LLM_RATE_LIMIT_MAX_RETRIES",
 ]
 
