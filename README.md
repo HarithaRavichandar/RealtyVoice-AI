@@ -57,10 +57,7 @@ python -m pytest -q
 ```
 All tests should pass.
 
-## Current scope (Phase 1A)
-- Project structure and FastAPI skeleton
-- Configuration handling (`backend/config.py`)
-- SQLAlchemy engine and session foundation (`backend/database.py`)
+
 - Simple health endpoints (`backend/main.py`)
 - Minimal pytest suite (`tests/test_health.py`)
 - Documentation, Git ignore, and run script
