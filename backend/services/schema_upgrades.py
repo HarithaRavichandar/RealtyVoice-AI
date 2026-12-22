@@ -75,12 +75,44 @@ def ensure_live_property_interest_tables(engine: Engine) -> List[str]:
     return created
 
 
+PROPERTY_ENRICHMENT_COLUMNS = {
+    "city": "VARCHAR(128)",
+    "locality": "VARCHAR(256)",
+    "sub_locality": "VARCHAR(256)",
+    "road_or_street": "VARCHAR(256)",
+    "sector": "VARCHAR(64)",
+    "phase": "VARCHAR(64)",
+    "block": "VARCHAR(64)",
+    "layout": "VARCHAR(256)",
+    "pin_code": "VARCHAR(16)",
+    "nearby_landmarks": "JSON",
+    "project_name_normalized": "VARCHAR(256)",
+    "project_name_raw": "VARCHAR(256)",
+    "price_conflict_status": "VARCHAR(64)",
+    "price_conflict_details": "JSON",
+    "enrichment_evidence": "JSON",
+}
+
+
 def ensure_property_enrichments_table(engine: Engine) -> bool:
-    """Create the additive property_enrichments table when missing."""
+    """Create the additive property_enrichments table or add missing columns."""
     from backend.models.property_enrichment import PropertyEnrichment
 
-    if "property_enrichments" in inspect(engine).get_table_names():
-        return False
-    PropertyEnrichment.__table__.create(bind=engine, checkfirst=True)
-    logger.info("Created table property_enrichments")
-    return True
+    inspector = inspect(engine)
+    if "property_enrichments" not in inspector.get_table_names():
+        PropertyEnrichment.__table__.create(bind=engine, checkfirst=True)
+        logger.info("Created table property_enrichments")
+        return True
+
+    existing = {c["name"] for c in inspector.get_columns("property_enrichments")}
+    missing = [c for c in PROPERTY_ENRICHMENT_COLUMNS if c not in existing]
+    if missing:
+        with engine.begin() as conn:
+            for column in missing:
+                conn.execute(
+                    text(
+                        f"ALTER TABLE property_enrichments ADD COLUMN {column} {PROPERTY_ENRICHMENT_COLUMNS[column]}"
+                    )
+                )
+        logger.info("Added property_enrichments columns: %s", ", ".join(missing))
+    return False

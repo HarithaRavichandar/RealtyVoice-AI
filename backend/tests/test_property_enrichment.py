@@ -109,16 +109,41 @@ def test_extract_full_valid_metadata():
     assert result["historical_possession_status"] == "ready_to_move"
     assert result["historical_rate_per_sqft"] == Decimal("3600.00")
     assert result["validation_warnings"] == []
-    assert all(v == PROVENANCE_VALID for v in result["field_provenance"].values())
+    for k in (
+        "normalized_title",
+        "furnishing",
+        "bathrooms",
+        "balconies",
+        "floor",
+        "carpet_area",
+        "super_area",
+        "parking",
+        "facing",
+        "overlooking",
+        "ownership",
+        "transaction_type",
+        "historical_possession_status",
+        "historical_rate_per_sqft",
+        "city",
+        "locality",
+        "historical_price_conflict",
+    ):
+        assert result["field_provenance"][k] == PROVENANCE_VALID
 
 
 def test_empty_and_malformed_json_metadata():
     prop_empty = _make_property(raw_source_metadata=None)
+    prop_empty.location = None
+    prop_empty.project_name = None
+    prop_empty.listing_price = None
     res_empty = extract_property_enrichment(prop_empty)
     assert res_empty["validation_warnings"] == []
     assert all(v == PROVENANCE_MISSING for v in res_empty["field_provenance"].values())
 
     prop_bad = _make_property(raw_source_metadata="{not valid json")
+    prop_bad.location = None
+    prop_bad.project_name = None
+    prop_bad.listing_price = None
     res_bad = extract_property_enrichment(prop_bad)
     assert "malformed_raw_source_metadata" in res_bad["validation_warnings"]
     assert all(v == PROVENANCE_MISSING for v in res_bad["field_provenance"].values())
@@ -156,7 +181,23 @@ def test_placeholders_are_never_stored_literally():
     assert res["transaction_type"] is None
     assert res["historical_possession_status"] is None
     assert res["historical_rate_per_sqft"] is None
-    assert all(v == PROVENANCE_MISSING for v in res["field_provenance"].values())
+    for k in (
+        "normalized_title",
+        "furnishing",
+        "bathrooms",
+        "balconies",
+        "floor",
+        "carpet_area",
+        "super_area",
+        "parking",
+        "facing",
+        "overlooking",
+        "ownership",
+        "transaction_type",
+        "historical_possession_status",
+        "historical_rate_per_sqft",
+    ):
+        assert res["field_provenance"][k] == PROVENANCE_MISSING
 
 
 def test_furnishing_distinctions():
@@ -346,9 +387,9 @@ def test_v1_to_v2_transition_preserves_v1_and_applies_v2_rules(tmp_path: Path):
         v1_only = get_active_enrichments_for_properties(s, [10], extraction_version="7i52.v1")
         assert len(v1_only) == 1
 
-    # Run default (7i52.v2) against identical source fingerprint
+    # Run default (7i53.v1) against identical source fingerprint
     r_v2 = run_property_enrichment(db_url, execute=True)
-    assert r_v2.extraction_version == "7i52.v2"
+    assert r_v2.extraction_version == EXTRACTION_VERSION
     assert (r_v2.total_scanned, r_v2.inserted, r_v2.updated, r_v2.skipped) == (1, 1, 0, 0)
 
     # Repeated v2 execution is idempotent
@@ -362,12 +403,12 @@ def test_v1_to_v2_transition_preserves_v1_and_applies_v2_rules(tmp_path: Path):
             .order_by(PropertyEnrichment.extraction_version)
         ).all()
         assert len(all_rows) == 2
-        assert [row.extraction_version for row in all_rows] == ["7i52.v1", "7i52.v2"]
+        assert [row.extraction_version for row in all_rows] == ["7i52.v1", EXTRACTION_VERSION]
 
         active_v2 = get_active_enrichments_for_properties(s, [10])
         assert list(active_v2.keys()) == [10]
         v2_row = active_v2[10]
-        assert v2_row.extraction_version == "7i52.v2"
+        assert v2_row.extraction_version == EXTRACTION_VERSION
         assert v2_row.balconies == 11
         assert v2_row.balconies_min is True
         assert v2_row.field_provenance["historical_rate_per_sqft"] == PROVENANCE_AMBIGUOUS
@@ -422,3 +463,254 @@ def test_batch_rollback_and_safe_resume(tmp_path: Path):
 
     resumed = run_property_enrichment(db_url, execute=True, batch_size=2)
     assert (resumed.total_scanned, resumed.inserted, resumed.updated, resumed.skipped) == (4, 2, 0, 2)
+
+
+def test_phase7i53_geo_project_price_and_search_precision(tmp_path: Path):
+    from backend.services.property_enrichment import _parse_indian_price_inr
+    from backend.services.property_search import PropertySearchService
+
+    # Indian price normalization
+    assert _parse_indian_price_inr("38.6 Lac") == Decimal("3860000.00")
+    assert _parse_indian_price_inr("1.25 Cr") == Decimal("12500000.00")
+    assert _parse_indian_price_inr("₹ 75 Lakh") == Decimal("7500000.00")
+
+    # 15857: Dommasandra, Saiven Siesta II, Whitefield only in proximity list
+    p15857 = Property(
+        property_id=15857,
+        project_name=None,
+        location="bangalore",
+        property_type="flat",
+        configuration="2 BHK",
+        listing_price=3800000,
+        description=(
+            "This beautiful 2 BHK Flat is available for sale in Dommasandra, Bangalore. "
+            "Take the experience of contemporary living to a new high, with exquisitely designed apartments at Saiven Siesta Ii. "
+            "Prominent landmarks in and around this locality are the property is very close to varthur, whitefield, sarjapur road."
+        ),
+        source_name="kaggle_house_price_india",
+        raw_source_metadata={"Title": "2 BHK Ready to Occupy Flat for sale in Saiven Siesta II Dommasandra", "Amount(in rupees)": "38 Lac "},
+    )
+    e15857 = extract_property_enrichment(p15857)
+    assert e15857["city"] == "Bangalore"
+    assert e15857["locality"] == "Dommasandra"
+    assert e15857["project_name_normalized"] == "Saiven Siesta II"
+    assert "whitefield" in [x.lower() for x in (e15857["nearby_landmarks"] or [])]
+    assert e15857["price_conflict_status"] == "NONE"
+
+    # 18189: Whitefield, Vinayaka Layout, Ravoos Rainbow, INR Call for Price
+    p18189 = Property(
+        property_id=18189,
+        project_name=None,
+        location="bangalore",
+        property_type="flat",
+        configuration="2 BHK",
+        listing_price=3860000,
+        description=(
+            "This exquisite 2 BHK Flat is offered for sale in Vinayaka Layout Whitefield, Bangalore. "
+            "Strategically situated in the Ravoos Rainbow site, it is placed at a prime location. "
+            "This ready to move flat in Vinayaka Layout Whitefield comes at an affordable price of INR Call for Price."
+        ),
+        source_name="kaggle_house_price_india",
+        raw_source_metadata={"Title": "2 BHK Ready to Occupy Flat for sale in Ravoos Rainbow Vinayaka Layout-Whitefield, Whitefield", "Amount(in rupees)": "38.6 Lac "},
+    )
+    e18189 = extract_property_enrichment(p18189)
+    assert e18189["city"] == "Bangalore"
+    assert e18189["locality"] == "Whitefield"
+    assert e18189["sub_locality"] == "Vinayaka Layout"
+    assert e18189["project_name_normalized"] == "Ravoos Rainbow"
+    assert e18189["price_conflict_status"] == "CALL_FOR_PRICE_CONFLICT"
+    assert "price_conflict_call_for_price" in e18189["validation_warnings"]
+
+    # 4522: Orchid Whitefield in Ahmedabad (cross-city exclusion)
+    p4522 = Property(
+        property_id=4522,
+        project_name=None,
+        location="ahmedabad",
+        property_type="flat",
+        configuration="2 BHK",
+        listing_price=5800000,
+        description="This exquisite 2 BHK Flat is offered for sale in Orchid Whitefield, Ahmedabad.",
+        source_name="kaggle_house_price_india",
+        raw_source_metadata={"Title": "2 BHK Ready to Occupy Flat for sale Orchid Whitefield Ahmedabad", "Amount(in rupees)": "58 Lac "},
+    )
+    e4522 = extract_property_enrichment(p4522)
+    assert e4522["city"] == "Ahmedabad"
+
+    # Title-only locality, PIN code validation, and generic project rejection
+    p_gran = Property(
+        property_id=999,
+        project_name=None,
+        location="bangalore",
+        property_type="flat",
+        configuration="2 BHK",
+        listing_price=6500000,
+        description="2 BHK Ready to Occupy Flat for sale in Sector 4, Phase II, Block B, HSR Layout, Bangalore - 560102. Choice property by Prestige.",
+        source_name="kaggle_house_price_india",
+        raw_source_metadata={"Title": "2 BHK Ready to Occupy Flat for sale Epip Zone, Whitefield", "Amount(in rupees)": "75 Lac", "Society": "Alpine Fiesta"},
+    )
+    e_gran = extract_property_enrichment(p_gran)
+    assert e_gran["sector"] == "Sector 4"
+    assert e_gran["phase"] == "Phase II"
+    assert e_gran["block"] == "Block B"
+    assert e_gran["layout"] == "HSR Layout"
+    assert e_gran["pin_code"] == "560102"
+    assert e_gran["project_name_normalized"] == "Alpine Fiesta"
+    assert e_gran["price_conflict_status"] == "METADATA_AMOUNT_CONFLICT"
+
+    # Unenriched DB compatibility + PropertySearchService locality precision (excludes 15857 & 4522, includes 18189)
+    db_url, SessionFactory = _setup_sqlite_db(tmp_path, "search_precision.db")
+    with SessionFactory() as s:
+        s.add_all([p15857, p18189, p4522])
+        s.commit()
+
+    svc = PropertySearchService(session_factory=SessionFactory)
+    total, rows = svc.search(
+        location="Whitefield, Bangalore",
+        property_type="Apartment",
+        configuration="2 BHK",
+        max_price=Decimal("10000000"),
+        alias_property_types=True,
+    )
+    assert total == 1
+    assert [r.property_id for r in rows] == [18189]
+    assert PropertySearchService._has_confirmed_locality(
+        "Located near Whitefield Global School and within 5 km of Whitefield.",
+        "Whitefield",
+    ) is False
+    assert PropertySearchService._has_confirmed_locality(
+        "Easy access to Whitefield and connected to Whitefield.",
+        "Whitefield",
+    ) is False
+
+
+def test_phase7i531_16589_16559_18048_and_skip_extraction_optimization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # 16589: explicit "Flat in whitefield, Bangalore is up for sale" + "In whitefield, this ready to move flat"
+    p16589 = Property(
+        property_id=16589,
+        project_name=None,
+        location="bangalore",
+        property_type="flat",
+        configuration="2 BHK",
+        listing_price=4880000,
+        description=(
+            "This lovely 2 BHK Flat in whitefield, Bangalore is up for sale. "
+            "In whitefield, this ready to move flat is available at an attractive price of INR 48.8 Lac. "
+            "The flat is in close proximity to prominent landmarks like opposite icon school."
+        ),
+        source_name="kaggle_house_price_india",
+        raw_source_metadata={"Title": "2 BHK Ready to Occupy Flat for sale Whitefield"},
+    )
+    e16589 = extract_property_enrichment(p16589)
+    assert e16589["locality"] is not None
+    assert e16589["locality"].lower() == "whitefield"
+
+    # 16559: "within the Alpine Fiesta complex"
+    p16559 = Property(
+        property_id=16559,
+        project_name=None,
+        location="bangalore",
+        property_type="flat",
+        configuration="2 BHK",
+        listing_price=5200000,
+        description=(
+            "This attractive 2 BHK apartment can be found for sale in whitefield, Bangalore. "
+            "This flat is placed in a marvellous location within the Alpine Fiesta complex."
+        ),
+        source_name="kaggle_house_price_india",
+        raw_source_metadata={"Title": "2 BHK Ready to Occupy Flat for sale in Alpine Fiesta Whitefield"},
+    )
+    e16559 = extract_property_enrichment(p16559)
+    assert e16559["locality"].lower() == "whitefield"
+    assert e16559["project_name_normalized"] == "Alpine Fiesta"
+
+    # 18048: "Bangalore in the prime location of whitefield" -> clean locality "whitefield" + "Ds Max Sangam"
+    p18048 = Property(
+        property_id=18048,
+        project_name=None,
+        location="bangalore",
+        property_type="flat",
+        configuration="2 BHK",
+        listing_price=5500000,
+        description=(
+            "2 BHK flat available for sale in Bangalore in the prime location of whitefield. "
+            "Ideally situated in the Ds Max Sangam township it enjoys a prime location."
+        ),
+        source_name="kaggle_house_price_india",
+        raw_source_metadata={"Title": "2 BHK Ready to Occupy Flat for sale in DS MAX Sangam Whitefield"},
+    )
+    e18048 = extract_property_enrichment(p18048)
+    assert e18048["locality"].lower() == "whitefield"
+    assert e18048["project_name_normalized"] == "Ds Max Sangam"
+
+    # Verify incremental second pass skips extract_property_enrichment entirely
+    db_url, SessionFactory = _setup_sqlite_db(tmp_path, "skip_opt.db")
+    with SessionFactory() as s:
+        s.add_all([p16589, p16559, p18048])
+        s.commit()
+
+    r1 = run_property_enrichment(db_url, execute=True, batch_size=10)
+    assert (r1.inserted, r1.updated, r1.skipped) == (3, 0, 0)
+
+    def _fail_if_called(*_args, **_kwargs):
+        raise AssertionError("extract_property_enrichment must not run for unchanged fingerprints")
+
+    monkeypatch.setattr("backend.services.property_enrichment.extract_property_enrichment", _fail_if_called)
+    r2 = run_property_enrichment(db_url, execute=True, batch_size=10)
+    assert (r2.inserted, r2.updated, r2.skipped) == (0, 0, 3)
+    assert r2.field_valid_counts["locality"] == 3
+
+
+def test_phase7i532_renown_township_and_genuine_project_conflicts(tmp_path: Path):
+    # 1. Renown / renowned / prestigious township of <Project> with matching Society -> VALID, no conflict
+    for idx, phrase, soc in (
+        (21, "situated within the renown township of Pride Residency.", "Pride Residency"),
+        (60, "situated within the renowned township of Lodha Palava City.", "Lodha Palava City"),
+        (63, "situated within the prestigious township of Hiranandani Skylark Enclave.", "Hiranandani Skylark Enclave"),
+        (64, "located within the township of Skyline Heights.", None),
+    ):
+        prop = _make_property(
+            idx,
+            raw_source_metadata={"Society": soc} if soc else {},
+        )
+        prop.project_name = None
+        prop.description = f"2 BHK flat for sale. This flat is {phrase}"
+        res = extract_property_enrichment(prop)
+        expected = soc or "Skyline Heights"
+        assert res["project_name_normalized"] == expected
+        assert res["field_provenance"]["project_name"] == PROVENANCE_VALID
+        assert "project_name_conflict" not in res["validation_warnings"]
+
+    # 2. Generic promotional phrase alone -> MISSING, not stored
+    p_promo = _make_property(65, raw_source_metadata={})
+    p_promo.project_name = None
+    p_promo.description = "2 BHK flat situated within the prestigious township."
+    res_promo = extract_property_enrichment(p_promo)
+    assert res_promo["project_name_normalized"] is None
+    assert res_promo["field_provenance"]["project_name"] == PROVENANCE_MISSING
+
+    # 3. Genuine Society vs description conflict -> CONFLICTING preserved, Society wins
+    p_conf = _make_property(66, raw_source_metadata={"Society": "Alpha Towers"})
+    p_conf.project_name = None
+    p_conf.description = "2 BHK flat situated within the renown township of Beta Gardens."
+    res_conf = extract_property_enrichment(p_conf)
+    assert res_conf["project_name_normalized"] == "Alpha Towers"
+    assert res_conf["field_provenance"]["project_name"] == PROVENANCE_CONFLICTING
+    assert "project_name_conflict" in res_conf["validation_warnings"]
+
+    # 4. Version transition v2 -> v3 and idempotency
+    db_url, SessionFactory = _setup_sqlite_db(tmp_path, "v2_to_v3.db")
+    p21 = _make_property(21, raw_source_metadata={"Society": "Pride Residency"})
+    p21.project_name = None
+    p21.description = "This flat is situated within the renown township of Pride Residency."
+    with SessionFactory() as s:
+        s.add(p21)
+        s.commit()
+
+    run_property_enrichment(db_url, execute=True, extraction_version="7i53.v2")
+    r_v3 = run_property_enrichment(db_url, execute=True)
+    assert r_v3.extraction_version == "7i53.v3"
+    assert (r_v3.inserted, r_v3.updated, r_v3.skipped) == (1, 0, 0)
+    r_v3_repeat = run_property_enrichment(db_url, execute=True)
+    assert (r_v3_repeat.inserted, r_v3_repeat.updated, r_v3_repeat.skipped) == (0, 0, 1)

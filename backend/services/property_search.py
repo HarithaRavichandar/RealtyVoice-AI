@@ -339,17 +339,40 @@ class PropertySearchService:
         if not description or not locality:
             return False
         esc = re.escape(locality.strip())
-        distance_pat = re.compile(
-            rf"\b(?:\d+(?:\.\d+)?\s*(?:km|kms|m|mins?|minutes?|hrs?|hours?)\s+(?:from|to|away\s+from)|near|close\s+to|away\s+from|easy\s+access\s+to|connectivity\s+to)\s+{esc}\b",
+        proximity_clause_pat = re.compile(
+            r"\b(?:prominent\s+landmarks|landmarks\s+in|neighbouring\s+landmarks|neighboring\s+landmarks|"
+            r"close\s+proximity\s+to|very\s+close\s+to|close\s+to|near|nearby|adjacent\s+to|opposite\s+to|"
+            r"beside|walking\s+distance|easy\s+access\s+to|connected\s+to|connectivity\s+to|"
+            r"(?:\bwithin\s+)?\b\d+(?:\.\d+)?\s*(?:km|kms|m|mins?|minutes?|hrs?|hours?)\s+(?:from|of|to|away\s+from)|"
+            r"away\s+from)\b",
             re.IGNORECASE,
         )
-        if distance_pat.search(description):
-            return False
         confirmed_pat = re.compile(
-            rf"(?:\b(?:located\s+in|situated\s+in|available\s+(?:for\s+sale|for\s+rent)\s+in|offered\s+for\s+sale\s+in|found\s+for\s+sale\s+in|prime\s+location\s+of|in)\s+{esc}\b|\b{esc}\s*,)",
+            rf"(?:\b(?:located\s+in|situated\s+in|available\s+(?:for\s+sale|for\s+rent)\s+in|"
+            rf"offered\s+for\s+sale\s+in|found\s+for\s+sale\s+in|for\s+(?:sale|rent)\s+in|"
+            rf"prime\s+(?:area|location)\s+of|in)\s+(?:[^.?!;]*?\s+)?{esc}\b|"
+            rf"\bfor\s+(?:sale|rent)\s+(?:[^.?!;]*,\s*)?{esc}\b|\b{esc}\s*,)",
             re.IGNORECASE,
         )
-        return bool(confirmed_pat.search(description))
+        landmark_suffix_pat = re.compile(
+            rf"\b{esc}\s+(?:global\s+school|school|college|hospital|mall|police\s+station|station|metro|junction|road)\b",
+            re.IGNORECASE,
+        )
+        for sentence in re.split(r"[.!?\n;]+", description):
+            clause = sentence.strip()
+            if not clause:
+                continue
+            if not re.search(rf"\b{esc}\b", clause, flags=re.IGNORECASE):
+                continue
+            if proximity_clause_pat.search(clause):
+                continue
+            if landmark_suffix_pat.search(clause) and not re.search(
+                rf"\b(?:in|at)\s+{esc}\b", clause, flags=re.IGNORECASE
+            ):
+                continue
+            if confirmed_pat.search(clause):
+                return True
+        return False
 
     @staticmethod
     def _distinct_locations(session: Session) -> List[str]:

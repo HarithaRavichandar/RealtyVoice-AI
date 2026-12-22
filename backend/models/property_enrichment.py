@@ -32,6 +32,8 @@ class PropertyEnrichment(Base):
         ),
         Index("ix_property_enrichments_property_id", "property_id"),
         Index("ix_property_enrichments_furnishing", "furnishing"),
+        Index("ix_property_enrichments_city_locality", "city", "locality"),
+        Index("ix_property_enrichments_price_conflict", "price_conflict_status"),
     )
 
     enrichment_id = Column(Integer, primary_key=True, autoincrement=True)
@@ -71,6 +73,25 @@ class PropertyEnrichment(Base):
     transaction_type = Column(String(64), nullable=True)
     historical_possession_status = Column(String(64), nullable=True)
     historical_rate_per_sqft = Column(Numeric(precision=12, scale=2), nullable=True)
+
+    # Phase 7I.5.3 geographical, project identity, and price conflict intelligence
+    city = Column(String(128), nullable=True)
+    locality = Column(String(256), nullable=True)
+    sub_locality = Column(String(256), nullable=True)
+    road_or_street = Column(String(256), nullable=True)
+    sector = Column(String(64), nullable=True)
+    phase = Column(String(64), nullable=True)
+    block = Column(String(64), nullable=True)
+    layout = Column(String(256), nullable=True)
+    pin_code = Column(String(16), nullable=True)
+    nearby_landmarks = Column(JSON, nullable=True)
+
+    project_name_normalized = Column(String(256), nullable=True)
+    project_name_raw = Column(String(256), nullable=True)
+
+    price_conflict_status = Column(String(64), nullable=True)
+    price_conflict_details = Column(JSON, nullable=True)
+    enrichment_evidence = Column(JSON, nullable=True)
 
     field_provenance = Column(JSON, nullable=False, default=dict)
     validation_warnings = Column(JSON, nullable=False, default=list)
