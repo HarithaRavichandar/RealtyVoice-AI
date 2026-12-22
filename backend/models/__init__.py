@@ -15,3 +15,4 @@ from .lead_live_property_interest import (
     CallbackLivePropertyInterest,
     LeadLivePropertyInterest,
 )
+from .property_enrichment import PropertyEnrichment

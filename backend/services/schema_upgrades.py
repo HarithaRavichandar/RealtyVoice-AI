@@ -73,3 +73,14 @@ def ensure_live_property_interest_tables(engine: Engine) -> List[str]:
             created.append(model.__tablename__)
             logger.info("Created table %s", model.__tablename__)
     return created
+
+
+def ensure_property_enrichments_table(engine: Engine) -> bool:
+    """Create the additive property_enrichments table when missing."""
+    from backend.models.property_enrichment import PropertyEnrichment
+
+    if "property_enrichments" in inspect(engine).get_table_names():
+        return False
+    PropertyEnrichment.__table__.create(bind=engine, checkfirst=True)
+    logger.info("Created table property_enrichments")
+    return True
