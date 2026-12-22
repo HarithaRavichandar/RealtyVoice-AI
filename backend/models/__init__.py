@@ -16,3 +16,4 @@ from .lead_live_property_interest import (
     LeadLivePropertyInterest,
 )
 from .property_enrichment import PropertyEnrichment
+from .property_group import PropertyGroup, PropertyGroupMember

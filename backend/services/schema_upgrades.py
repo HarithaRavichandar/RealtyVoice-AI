@@ -116,3 +116,17 @@ def ensure_property_enrichments_table(engine: Engine) -> bool:
                 )
         logger.info("Added property_enrichments columns: %s", ", ".join(missing))
     return False
+
+
+def ensure_property_grouping_tables(engine: Engine) -> List[str]:
+    """Create property_groups and property_group_members tables when missing."""
+    from backend.models.property_group import PropertyGroup, PropertyGroupMember
+
+    existing = set(inspect(engine).get_table_names())
+    created: List[str] = []
+    for model in (PropertyGroup, PropertyGroupMember):
+        if model.__tablename__ not in existing:
+            model.__table__.create(bind=engine, checkfirst=True)
+            created.append(model.__tablename__)
+            logger.info("Created table %s", model.__tablename__)
+    return created

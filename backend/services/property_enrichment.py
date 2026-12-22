@@ -1283,7 +1283,7 @@ def _extract_sqlite_path(database_url: str) -> Optional[Path]:
 
 def _is_known_disposable_path(resolved_path: Path) -> bool:
     name_low = resolved_path.name.lower()
-    if any(marker in name_low for marker in ("enrichment_review", "disposable", "scratch", "test", "tmp")):
+    if any(marker in name_low for marker in ("enrichment_review", "dedup_review", "disposable", "scratch", "test", "tmp")):
         return True
     try:
         temp_root = Path(os.path.realpath(tempfile.gettempdir()))
