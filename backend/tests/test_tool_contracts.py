@@ -17,6 +17,8 @@ from backend.orchestrator.tools.schemas import (
     RecordConsentRequest,
     NearbyAmenitiesRequest,
     RecommendPropertiesRequest,
+    CalculateRouteRequest,
+    EvaluateCommuteRequest,
 )
 from backend.orchestrator.services.tool_registry import (
     TOOL_REGISTRY,
@@ -236,6 +238,8 @@ def test_tool_registry_contents():
         "record_consent": RecordConsentRequest,
 	"nearby_amenities": NearbyAmenitiesRequest,
 	"recommend_properties": RecommendPropertiesRequest,
+        "calculate_route": CalculateRouteRequest,
+        "evaluate_commute": EvaluateCommuteRequest,
     }
     assert set(TOOL_REGISTRY.keys()) == set(expected.keys())
     for name, schema in expected.items():

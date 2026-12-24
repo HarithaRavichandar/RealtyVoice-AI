@@ -10,7 +10,10 @@ TOOL_DESCRIPTIONS = {
     "search_properties": (
         "Search the SAMPLE property dataset ONLY when the customer explicitly "
         "asks for sample data or in demo mode (by location, property_type, "
-        "configuration, budget range, possession_before, and availability). "
+        "configuration, budget range, possession_before, availability, and "
+        "enrichment-backed filters: furnishing, min_bathrooms, min_balconies, "
+        "min_carpet_area_sqft, min_super_area_sqft, floor_preference, "
+        "parking_required, facing, transaction_type, group_duplicates). "
         "Explicit non-exploratory criteria are saved automatically; set "
         "exploratory=true for temporary checks."
     ),
@@ -62,6 +65,14 @@ TOOL_DESCRIPTIONS = {
         "Use this ONLY for standalone nearby-place questions—never for "
         "proximity-constrained property searches (e.g. '2 BHK near metro') or "
         "internal building amenities (e.g. swimming pool, clubhouse)."
+    ),
+    "calculate_route": (
+        "Calculate a driving, walking, or cycling route and travel time between "
+        "an origin and a displayed/selected property."
+    ),
+    "evaluate_commute": (
+        "Evaluate commute duration and distance from displayed properties to a "
+        "workplace, school, or other destination."
     ),
 }
 

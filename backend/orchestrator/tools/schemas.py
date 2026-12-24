@@ -138,8 +138,55 @@ class SearchPropertiesModelInput(BaseModel):
             "customer requirements are not overwritten."
         ),
     )
+    furnishing: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional furnishing filter: 'furnished', 'fully_furnished', "
+            "'semi_furnished', 'furnished_or_semi', 'unfurnished', or 'bare_shell'."
+        ),
+    )
+    min_bathrooms: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Minimum number of bathrooms.",
+    )
+    min_balconies: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Minimum number of balconies.",
+    )
+    min_carpet_area_sqft: Optional[Decimal] = Field(
+        default=None,
+        ge=0,
+        description="Minimum carpet area in square feet.",
+    )
+    min_super_area_sqft: Optional[Decimal] = Field(
+        default=None,
+        ge=0,
+        description="Minimum super area in square feet.",
+    )
+    floor_preference: Optional[str] = Field(
+        default=None,
+        description="Floor preference: 'ground', 'lower', 'middle', or 'higher'.",
+    )
+    parking_required: Optional[bool] = Field(
+        default=None,
+        description="Set true when parking is required.",
+    )
+    facing: Optional[str] = Field(
+        default=None,
+        description="Facing direction such as 'east', 'north', 'west', 'south', or 'north_east'.",
+    )
+    transaction_type: Optional[str] = Field(
+        default=None,
+        description="Transaction type: 'resale' or 'new_property'.",
+    )
+    group_duplicates: Optional[bool] = Field(
+        default=None,
+        description="Set true to collapse equivalent historical records.",
+    )
 
-    _decimal = field_validator("min_budget", "max_budget", mode="before")(_ensure_decimal)
+    _decimal = field_validator("min_budget", "max_budget", "min_carpet_area_sqft", "min_super_area_sqft", mode="before")(_ensure_decimal)
     _no_ws_location = field_validator("location", mode="before")(_reject_whitespace)
     _no_ws_availability = field_validator("availability", mode="before")(_normalize_availability)
     _no_ws_property_type = field_validator("property_type", mode="before")(_reject_whitespace)
@@ -208,6 +255,22 @@ class SearchPropertiesRequest(BaseModel):
         default=None,
         description="Internal continuation flag: suppress requirement sync.",
     )
+    furnishing: Optional[str] = Field(default=None)
+    min_bathrooms: Optional[int] = Field(default=None, ge=0)
+    min_balconies: Optional[int] = Field(default=None, ge=0)
+    min_carpet_area_sqft: Optional[Decimal] = Field(default=None, ge=0)
+    max_carpet_area_sqft: Optional[Decimal] = Field(default=None, ge=0)
+    min_super_area_sqft: Optional[Decimal] = Field(default=None, ge=0)
+    max_super_area_sqft: Optional[Decimal] = Field(default=None, ge=0)
+    floor_preference: Optional[str] = Field(default=None)
+    parking_required: Optional[bool] = Field(default=None)
+    min_parking_count: Optional[int] = Field(default=None, ge=0)
+    facing: Optional[str] = Field(default=None)
+    ownership: Optional[str] = Field(default=None)
+    transaction_type: Optional[str] = Field(default=None)
+    historical_possession_status: Optional[str] = Field(default=None)
+    project_name: Optional[str] = Field(default=None)
+    group_duplicates: Optional[bool] = Field(default=None)
 
     # Convert strings to Decimal before validation.
     _decimal = field_validator(
@@ -769,3 +832,30 @@ class RecommendPropertiesRequest(BaseModel):
         description="How many top matches to return (1-10, default 5).",
     )
 
+
+
+class CalculateRouteRequest(BaseModel):
+    """Parameters for conversational route calculation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    property_reference: Optional[str] = Field(
+        default=None,
+        description="Ordinal or explicit property reference (e.g. 'first', 'second', 'property 16589').",
+    )
+    origin_address: Optional[str] = Field(default=None, description="Starting address or landmark.")
+    origin_lat: Optional[float] = Field(default=None)
+    origin_lon: Optional[float] = Field(default=None)
+    travel_mode: Literal["driving", "walking", "cycling"] = Field(default="driving")
+
+
+class EvaluateCommuteRequest(BaseModel):
+    """Parameters for multi-destination commute evaluation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    destination_name: str = Field(..., min_length=1, description="Commute destination name or address.")
+    destination_lat: Optional[float] = Field(default=None)
+    destination_lon: Optional[float] = Field(default=None)
+    travel_mode: Literal["driving", "walking", "cycling"] = Field(default="driving")
+    max_duration_minutes: Optional[float] = Field(default=None, ge=1)

@@ -205,6 +205,64 @@ def _magicbricks_area(record: Mapping[str, Any]) -> Tuple[Optional[str], Optiona
     return None, None
 
 
+_APPROVED_LISTING_DOMAINS = (
+    "99acres.com",
+    "magicbricks.com",
+    "nobroker.in",
+    "squareyards.com",
+    "housing.com",
+)
+
+
+def _sanitize_http_url(raw: Any, *, require_listing_path: bool = False) -> Optional[str]:
+    """Validate HTTP(S) URLs and reject generic homepages when a listing URL is required."""
+    text = _text(raw)
+    if not text:
+        return None
+    from urllib.parse import urlparse
+
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return None
+    if require_listing_path:
+        path = (parsed.path or "").strip("/")
+        if not path and not parsed.query:
+            return None
+        host = parsed.netloc.lower().split(":")[0]
+        if any(host == d or host.endswith(f".{d}") for d in _APPROVED_LISTING_DOMAINS):
+            return text
+        return None
+    return text
+
+
+def _extract_media_urls(record: Mapping[str, Any]) -> tuple[Optional[str], Tuple[str, ...]]:
+    """Extract sanitized thumbnail and gallery URLs from existing provider search responses."""
+    raw_candidates: List[Any] = []
+    for key in ("thumbnail_url", "thumbnail", "image_url", "image", "cover_image", "photo"):
+        if key in record:
+            raw_candidates.append(record.get(key))
+    for key in ("gallery_urls", "images", "photos", "gallery", "media"):
+        val = record.get(key)
+        if isinstance(val, (list, tuple)):
+            for item in val:
+                if isinstance(item, Mapping):
+                    raw_candidates.append(item.get("url") or item.get("src") or item.get("image_url"))
+                else:
+                    raw_candidates.append(item)
+    deduped: List[str] = []
+    seen: set[str] = set()
+    for cand in raw_candidates:
+        safe = _sanitize_http_url(cand, require_listing_path=False)
+        if safe and safe not in seen:
+            seen.add(safe)
+            deduped.append(safe)
+    thumb = deduped[0] if deduped else None
+    return thumb, tuple(deduped)
+
+
 def normalize_magicbricks_record(
     record: Mapping[str, Any], *, fetched_at=None, cached: Optional[bool] = None
 ) -> NormalizedProperty:
@@ -227,12 +285,17 @@ def normalize_magicbricks_record(
     if bedrooms is None:
         bedrooms = bedrooms_from_configuration(type_text)
     bedrooms_min = bedrooms_min_from_configuration(type_text)
+    thumb_mb, gallery_mb = _extract_media_urls(record)
     return NormalizedProperty(
         ref=SourceRef(MAGICBRICKS_SOURCE, RecordKind.PROPERTY, external_id),
         inventory=Inventory.LIVE,
         source_label=MAGICBRICKS_LABEL,
         title=_text(record.get("title")),
-        url=_text(record.get("url")),
+        url=_sanitize_http_url(record.get("url"), require_listing_path=True),
+        thumbnail_url=thumb_mb,
+        gallery_urls=gallery_mb,
+        description=_text(record.get("description")),
+        price_basis="monthly_rent" if (_text(record.get("purpose")) or "").lower() == "rent" else "total_sale_price",
         purpose=_text(record.get("purpose")),
         property_type_text=_text(record.get("type")),
         price=_money(record.get("price")),
@@ -281,12 +344,17 @@ def normalize_nobroker_record(
     type_text = _text(record.get("type"))
     bedrooms = bedrooms_from_configuration(type_text)
     bedrooms_min = bedrooms_min_from_configuration(type_text)
+    thumb_nb, gallery_nb = _extract_media_urls(record)
     return NormalizedProperty(
         ref=SourceRef(NOBROKER_SOURCE, RecordKind.PROPERTY, external_id),
         inventory=Inventory.LIVE,
         source_label=NOBROKER_LABEL,
         title=_text(record.get("title")),
-        url=_text(record.get("url")),
+        url=_sanitize_http_url(record.get("url"), require_listing_path=True),
+        thumbnail_url=thumb_nb,
+        gallery_urls=gallery_nb,
+        description=_text(record.get("description")),
+        price_basis="monthly_rent" if (_text(record.get("kind")) or "").lower() == "rent" else "total_sale_price",
         purpose=_text(record.get("kind")),
         # ``building_type`` is a code ("AP") whose meaning is not documented.
         property_type_text=None,
@@ -336,12 +404,17 @@ def normalize_squareyards_record(
         if bedrooms is None
         else None
     )
+    thumb_sy, gallery_sy = _extract_media_urls(record)
     return NormalizedProperty(
         ref=SourceRef(SQUAREYARDS_SOURCE, RecordKind.PROPERTY, external_id),
         inventory=Inventory.LIVE,
         source_label=SQUAREYARDS_LABEL,
         title=_text(record.get("title")),
-        url=_text(record.get("url")),
+        url=_sanitize_http_url(record.get("url"), require_listing_path=True),
+        thumbnail_url=thumb_sy,
+        gallery_urls=gallery_sy,
+        description=_text(record.get("description")),
+        price_basis="monthly_rent" if (_text(record.get("listing_type")) or "").lower() == "rent" else "total_sale_price",
         purpose=_text(record.get("listing_type")),
         property_type_text=_text(record.get("property_type")),
         price=_money(record.get("price")),
@@ -579,12 +652,17 @@ def normalize_housing_record(
     city = nested_city or _text(record.get("city"))
     locality = nested_locality or _text(record.get("locality"))
 
+    thumb_hc, gallery_hc = _extract_media_urls(record)
     return NormalizedProperty(
         ref=SourceRef(HOUSING_SOURCE, RecordKind.PROPERTY, external_id),
         inventory=Inventory.LIVE,
         source_label=HOUSING_LABEL,
         title=_text(record.get("title")),
-        url=_text(record.get("url")),
+        url=_sanitize_http_url(record.get("url"), require_listing_path=True),
+        thumbnail_url=thumb_hc,
+        gallery_urls=gallery_hc,
+        description=_text(record.get("description")),
+        price_basis="monthly_rent" if (purpose or "").lower() == "rent" else "total_sale_price",
         purpose=purpose,
         property_type_text=property_type_raw,
         price=price,

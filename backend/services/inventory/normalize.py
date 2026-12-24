@@ -174,12 +174,19 @@ def normalize_property_record(
         else None
     )
 
+    from .portal_adapters import _extract_media_urls, _sanitize_http_url
+
+    thumb_url, gallery_urls = _extract_media_urls(record)
     return NormalizedProperty(
         ref=SourceRef(source, RecordKind.PROPERTY, external_id),
         inventory=Inventory.LIVE,
         source_label=source_label,
         title=_text(record.get("title")),
-        url=_text(record.get("url")),
+        url=_sanitize_http_url(record.get("url"), require_listing_path=True),
+        thumbnail_url=thumb_url,
+        gallery_urls=gallery_urls,
+        description=_text(record.get("description")),
+        price_basis="monthly_rent" if (_text(record.get("purpose")) or "").lower() == "rent" else "total_sale_price",
         purpose=_text(record.get("purpose")),
         property_type_text=_text(record.get("type")),
         price=_money(record.get("price")),

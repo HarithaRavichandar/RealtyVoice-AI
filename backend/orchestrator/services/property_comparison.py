@@ -362,21 +362,45 @@ def render_property_comparison(
     lines: list[str] = ["**Property Comparison (Demonstration Dataset)**", ""]
     lines.append("| Property ID | Recorded Price | Location | Config & Type | Structured Project Name | Availability |")
     lines.append("| --- | --- | --- | --- | --- | --- |")
+    spec_lines: list[str] = []
     for o in found:
         p = o.prop or {}
         pinfo = _extract_price_info(p)
         cfg_type_raw = " ".join(x for x in (p.get("configuration"), p.get("property_type")) if x)
         price_cell = _format_table_cell(pinfo["disp"], fallback="Not recorded")
-        loc_cell = _format_table_cell(p.get("location"), fallback="Not recorded")
+        loc_parts = [str(x).strip() for x in (p.get("sub_locality"), p.get("locality"), p.get("location")) if x and str(x).strip()]
+        loc_cell = _format_table_cell(", ".join(dict.fromkeys(loc_parts)) or None, fallback="Not recorded")
         cfg_cell = _format_table_cell(cfg_type_raw or None, fallback="Not recorded")
-        proj_cell = _format_table_cell(p.get("project_name"), fallback="Not recorded")
+        proj_cell = _format_table_cell(p.get("project_name_normalized") or p.get("project_name"), fallback="Not recorded")
         avail_cell = _format_table_cell(p.get("availability_status"), fallback="Unverified")
         lines.append(f"| {o.property_id} | {price_cell} | {loc_cell} | {cfg_cell} | {proj_cell} | {avail_cell} |")
+
+        specs: list[str] = []
+        if p.get("furnishing"):
+            specs.append(f"Furnishing: {str(p['furnishing']).replace('_', '-').title()}")
+        if p.get("bathrooms") is not None:
+            specs.append(f"Bathrooms: {p['bathrooms']}")
+        if p.get("balconies") is not None:
+            specs.append(f"Balconies: {p['balconies']}")
+        if p.get("carpet_area_sqft") is not None:
+            specs.append(f"Carpet Area: {p['carpet_area_sqft']} sq ft")
+        elif p.get("super_area_sqft") is not None:
+            specs.append(f"Super Area: {p['super_area_sqft']} sq ft")
+        if p.get("floor_number") is not None:
+            fl = f"Floor {p['floor_number']} of {p['total_floors']}" if p.get("total_floors") is not None else f"Floor {p['floor_number']}"
+            specs.append(fl)
+        if p.get("facing"):
+            specs.append(f"Facing: {str(p['facing']).replace('_', '-').title()}")
+        if p.get("price_conflict_status") and p.get("price_conflict_status") != "NONE":
+            specs.append(f"Price notice: {str(p['price_conflict_status']).replace('_', ' ')}")
+        if specs:
+            spec_lines.append(f"- Property {o.property_id} specifications: {'; '.join(specs)}.")
 
     price_disp, price_spk = _compare_prices(found)
     lines.append("")
     lines.append(f"- {price_disp}")
-    lines.append("- Structured amenities, furnishing, and possession dates: Not recorded where omitted above.")
+    lines.extend(spec_lines)
+    lines.append("- Structured amenities and possession dates: Not recorded where omitted above.")
 
     # Attributed description highlights
     for o in found:

@@ -476,6 +476,35 @@ def _build_agent_response(
             property_ids=property_ids,
         )
 
+    elif "show_on_map" in tool_names:
+        intent = "property_search"
+        map_tr = next(tr for tr in tool_results if tr.get("tool_name") == "show_on_map")
+        map_res = map_tr.get("result") or {}
+        map_pid = map_res.get("property_id")
+        map_items = map_res.get("items") or []
+        if map_items and not live_listings:
+            for mi in map_items:
+                if isinstance(mi, dict) and (
+                    mi.get("inventory") == "live"
+                    or (mi.get("inventory") != "demo" and (mi.get("listing_id") is not None or mi.get("canonical_source")))
+                ):
+                    try:
+                        filtered = {
+                            k: mi[k]
+                            for k in LiveListingCard.model_fields
+                            if k in mi and mi[k] is not None
+                        }
+                        if filtered.get("listing_id") is not None:
+                            filtered["listing_id"] = str(filtered["listing_id"])
+                        live_listings.append(LiveListingCard.model_validate(filtered))
+                    except Exception:
+                        pass
+        next_action = NextAction(
+            action="show_map",
+            message=reply,
+            property_ids=[int(map_pid)] if isinstance(map_pid, int) else [],
+        )
+
     elif "search_live_properties" in tool_names:
         # Live results are shown in the reply; there are no demo property
         # ids to attach.
@@ -605,7 +634,7 @@ def get_conversation(
     "/conversations/{session_id}/state",
     response_model=ConversationStateResponse,
 )
-def get_conversation_state(
+async def get_conversation_state(
     session_id: str,
     db: Session = Depends(get_db),
 ):
@@ -621,8 +650,30 @@ def get_conversation_state(
 
     raw_reqs = conv.temp_requirements or {}
     clean_reqs = {
-        k: v for k, v in raw_reqs.items() if not str(k).startswith("_")
+        k: v for k, v in raw_reqs.items() if not str(k).startswith("_") and k != "advanced_filters"
     } if isinstance(raw_reqs, dict) else {}
+    adv_reqs = raw_reqs.get("advanced_filters") if isinstance(raw_reqs, dict) else None
+    if isinstance(adv_reqs, dict):
+        area_parts = []
+        for ak in (
+            "furnishing",
+            "min_bathrooms",
+            "min_balconies",
+            "min_carpet_area_sqft",
+            "min_super_area_sqft",
+            "floor_preference",
+            "parking_required",
+            "facing",
+            "transaction_type",
+        ):
+            if adv_reqs.get(ak) is not None and ak not in clean_reqs:
+                clean_reqs[ak] = adv_reqs[ak]
+        if adv_reqs.get("min_carpet_area_sqft") is not None:
+            area_parts.append(f"Min {adv_reqs['min_carpet_area_sqft']} sq ft carpet")
+        if adv_reqs.get("min_super_area_sqft") is not None:
+            area_parts.append(f"Min {adv_reqs['min_super_area_sqft']} sq ft super")
+        if area_parts and "area" not in clean_reqs:
+            clean_reqs["area"] = ", ".join(area_parts)
     requirements = CustomerRequirements.model_validate(clean_reqs)
     tool_rows = (
         db.query(MessageModel)
@@ -677,6 +728,37 @@ def get_conversation_state(
                 )
                 continue
             if is_live:
+                raw_items = res.get("items") if isinstance(res.get("items"), list) else []
+                if raw_items:
+                    from backend.services.location_intelligence.property_geocoder import (
+                        _GEOCODER_VERSION,
+                        geocode_displayed_properties,
+                    )
+                    needs_regeo = any(
+                        isinstance(it, dict)
+                        and it.get("coordinate_source") != "provider"
+                        and it.get("geocoder_version") != _GEOCODER_VERSION
+                        for it in raw_items[:5]
+                    )
+                    if needs_regeo:
+                        async with _session_lock(session_id):
+                            db.refresh(row)
+                            res = row.tool_result if isinstance(row.tool_result, dict) else res
+                            entry = [{"tool_name": row.tool_name, "result": res}]
+                            raw_items = res.get("items") if isinstance(res.get("items"), list) else []
+                            still_needs = any(
+                                isinstance(it, dict)
+                                and it.get("coordinate_source") != "provider"
+                                and it.get("geocoder_version") != _GEOCODER_VERSION
+                                for it in raw_items[:5]
+                            )
+                            if still_needs:
+                                await geocode_displayed_properties(raw_items[:5])
+                                from sqlalchemy.orm.attributes import flag_modified
+                                row.tool_result = res
+                                flag_modified(row, "tool_result")
+                                db.commit()
+                                entry = [{"tool_name": row.tool_name, "result": res}]
                 live_listings = _collect_live_listings(entry)
                 provider_coverage = _extract_provider_coverage(res, len(live_listings))
                 if live_listings:
@@ -734,6 +816,37 @@ def get_conversation_state(
         # Latest search failed: fall back to newest prior successful batch.
         if latest_outcome.status == "failed" and not res.get("error"):
             if is_live:
+                raw_items = res.get("items") if isinstance(res.get("items"), list) else []
+                if raw_items:
+                    from backend.services.location_intelligence.property_geocoder import (
+                        _GEOCODER_VERSION,
+                        geocode_displayed_properties,
+                    )
+                    needs_regeo = any(
+                        isinstance(it, dict)
+                        and it.get("coordinate_source") != "provider"
+                        and it.get("geocoder_version") != _GEOCODER_VERSION
+                        for it in raw_items[:5]
+                    )
+                    if needs_regeo:
+                        async with _session_lock(session_id):
+                            db.refresh(row)
+                            res = row.tool_result if isinstance(row.tool_result, dict) else res
+                            entry = [{"tool_name": row.tool_name, "result": res}]
+                            raw_items = res.get("items") if isinstance(res.get("items"), list) else []
+                            still_needs = any(
+                                isinstance(it, dict)
+                                and it.get("coordinate_source") != "provider"
+                                and it.get("geocoder_version") != _GEOCODER_VERSION
+                                for it in raw_items[:5]
+                            )
+                            if still_needs:
+                                await geocode_displayed_properties(raw_items[:5])
+                                from sqlalchemy.orm.attributes import flag_modified
+                                row.tool_result = res
+                                flag_modified(row, "tool_result")
+                                db.commit()
+                                entry = [{"tool_name": row.tool_name, "result": res}]
                 live_listings = _collect_live_listings(entry)
                 if live_listings:
                     provider_coverage = _extract_provider_coverage(res, len(live_listings))
@@ -746,6 +859,26 @@ def get_conversation_state(
                     )
                     break
 
+    map_row = (
+        db.query(MessageModel)
+        .filter(
+            MessageModel.conversation_id == conv.conversation_id,
+            MessageModel.role == "tool",
+            MessageModel.tool_name == "show_on_map",
+        )
+        .order_by(MessageModel.turn_id.desc(), MessageModel.message_id.desc())
+        .first()
+    )
+    map_state: Optional[Dict[str, Any]] = None
+    if map_row is not None and isinstance(map_row.tool_result, dict):
+        mr = map_row.tool_result
+        map_state = {
+            "scope": mr.get("scope") or ("all" if not mr.get("property_id") and not mr.get("listing_id") else "single"),
+            "selected_property_id": mr.get("property_id"),
+            "selected_listing_id": mr.get("listing_id"),
+            "turn_id": map_row.turn_id,
+        }
+
     return ConversationStateResponse(
         session_id=conv.external_session_id,
         channel=conv.channel,
@@ -757,6 +890,7 @@ def get_conversation_state(
         search_outcome=latest_outcome,
         provider_coverage=provider_coverage,
         conversion_state=build_customer_conversion_state(db, conv),
+        map_state=map_state,
     )
 
 
@@ -1003,3 +1137,95 @@ __all__ = [
     "list_conversation_messages",
     "agent_turn",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Batch 2 Geospatial Routing & Commute Endpoints
+# ---------------------------------------------------------------------------
+
+class RouteRequest(BaseModel):
+    origin_lat: float
+    origin_lon: float
+    dest_lat: float
+    dest_lon: float
+    travel_mode: str = "driving"
+    destination_precision: str = "unknown"
+    session_id: Optional[str] = None
+
+
+class CommuteDestinationInput(BaseModel):
+    name: str
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    address: Optional[str] = None
+    travel_mode: str = "driving"
+    max_duration_minutes: Optional[float] = None
+    weight: float = 1.0
+
+
+class CommuteEvaluationRequest(BaseModel):
+    properties: list[dict[str, Any]]
+    destinations: list[CommuteDestinationInput]
+    session_id: Optional[str] = None
+
+
+_SHARED_ROUTING_SERVICE = None
+
+
+def _get_routing_service():
+    global _SHARED_ROUTING_SERVICE
+    if _SHARED_ROUTING_SERVICE is None:
+        from backend.services.location_intelligence.routing import RoutingService
+        _SHARED_ROUTING_SERVICE = RoutingService()
+    return _SHARED_ROUTING_SERVICE
+
+
+@router.post("/location/route")
+async def calculate_route_endpoint(payload: RouteRequest):
+    """Calculate a normalized road/walking/cycling route between two coordinates."""
+    from backend.services.location_intelligence.routing import RoutingProviderError
+
+    svc = _get_routing_service()
+    try:
+        route = await svc.get_route(
+            payload.origin_lat,
+            payload.origin_lon,
+            payload.dest_lat,
+            payload.dest_lon,
+            mode=payload.travel_mode,
+            destination_precision=payload.destination_precision,
+            conversation_key=payload.session_id or "default",
+        )
+        return {"status": "ok", "route": route.to_dict()}
+    except RoutingProviderError as exc:
+        raise HTTPException(status_code=503 if exc.status_code != 429 else 429, detail=str(exc)) from exc
+
+
+@router.post("/location/commute")
+async def evaluate_commute_endpoint(payload: CommuteEvaluationRequest):
+    """Evaluate multi-destination commute metrics for displayed/selected properties."""
+    from backend.services.location_intelligence.commute import (
+        CommuteDestination,
+        evaluate_property_commutes,
+    )
+
+    svc = _get_routing_service()
+    dests = [
+        CommuteDestination(
+            name=d.name,
+            latitude=d.latitude,
+            longitude=d.longitude,
+            address=d.address,
+            travel_mode=d.travel_mode,
+            max_duration_minutes=d.max_duration_minutes,
+            weight=d.weight,
+        )
+        for d in payload.destinations
+    ]
+    results = await evaluate_property_commutes(
+        payload.properties,
+        dests,
+        svc,
+        conversation_key=payload.session_id or "default",
+    )
+    return {"status": "ok", "commutes": [r.to_dict() for r in results]}

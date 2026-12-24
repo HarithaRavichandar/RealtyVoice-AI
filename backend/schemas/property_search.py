@@ -30,6 +30,41 @@ class PropertySearchItem(BaseModel):
     source_name: Optional[str] = None
     is_synthetic: bool = Field(False, alias="is_synthetic")
     price_note: Optional[str] = None
+    normalized_title: Optional[str] = None
+    locality: Optional[str] = None
+    sub_locality: Optional[str] = None
+    project_name_normalized: Optional[str] = None
+    furnishing: Optional[str] = None
+    bathrooms: Optional[int] = None
+    balconies: Optional[int] = None
+    floor_number: Optional[int] = None
+    total_floors: Optional[int] = None
+    carpet_area_sqft: Optional[float] = None
+    super_area_sqft: Optional[float] = None
+    parking_count: Optional[int] = None
+    parking_type: Optional[str] = None
+    facing: Optional[str] = None
+    ownership: Optional[str] = None
+    transaction_type: Optional[str] = None
+    historical_possession_status: Optional[str] = None
+    price_conflict_status: Optional[str] = None
+    validation_warnings: Optional[List[str]] = None
+    duplicate_group: Optional[dict] = None
+    road_or_street: Optional[str] = None
+    sector: Optional[str] = None
+    phase: Optional[str] = None
+    block: Optional[str] = None
+    layout: Optional[str] = None
+    pin_code: Optional[str] = None
+    nearby_landmarks: Optional[List[str]] = None
+    overlooking: Optional[str] = None
+    historical_rate_per_sqft: Optional[float] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    formatted_address: Optional[str] = None
+    coordinate_source: Optional[str] = None
+    location_precision: Optional[str] = None
+    location_verified: Optional[bool] = None
     created_at: datetime
     updated_at: datetime
 

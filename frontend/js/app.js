@@ -157,12 +157,27 @@ let lastFocusedBeforeDrawer = null;
 const AGENT_TIMEOUT_MS = 45000;
 const MAX_TTS_SEGMENTS = 12;
 
+let initPromise = null;
+
 function safeSessionGet(key) {
     try {
-        return typeof sessionStorage !== "undefined" ? sessionStorage.getItem(key) : null;
+        const sVal = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(key) : null;
+        if (sVal && String(sVal).trim()) return sVal;
     } catch {
-        return null;
+        // Ignore restricted storage
     }
+    try {
+        const lVal = typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+        if (lVal && String(lVal).trim()) {
+            if (typeof sessionStorage !== "undefined") {
+                try { sessionStorage.setItem(key, lVal); } catch {}
+            }
+            return lVal;
+        }
+    } catch {
+        // Ignore restricted storage
+    }
+    return null;
 }
 
 function safeSessionSet(key, val) {
@@ -171,11 +186,21 @@ function safeSessionSet(key, val) {
     } catch {
         // Ignore restricted storage
     }
+    try {
+        if (typeof localStorage !== "undefined") localStorage.setItem(key, val);
+    } catch {
+        // Ignore restricted storage
+    }
 }
 
 function safeSessionRemove(key) {
     try {
         if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(key);
+    } catch {
+        // Ignore restricted storage
+    }
+    try {
+        if (typeof localStorage !== "undefined") localStorage.removeItem(key);
     } catch {
         // Ignore restricted storage
     }
@@ -897,7 +922,7 @@ function parseInline(text) {
     const input = String(text);
 
     const tokenPattern =
-        /(\*\*[^*]+\*\*|__[^_]+__|(?<!\*)\*[^*\n]+\*(?!\*)|(?<!_)_[^_\n]+_(?!_)|`[^`]+`|\[([^\]]+)\]\(([^)\s]+)\))/g;
+        /(\*\*[^*]+\*\*|__[^_]+__|(?<!\*)\*[^*\n]+\*(?!\*)|(?<!_)_[^_\n]+_(?!_)|`[^`]+`|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>"')\]]+))/g;
 
     let lastIndex = 0;
     let match;
@@ -941,6 +966,25 @@ function parseInline(text) {
                 element.setAttribute("rel", "noopener noreferrer");
             } else {
                 element = document.createTextNode(label);
+            }
+        } else if (match[4]) {
+            const rawUrl = match[4].replace(/[.,;!?]+$/, "");
+            const trailing = match[4].slice(rawUrl.length);
+            const safe = safeListingUrl(rawUrl);
+            if (safe) {
+                element = document.createElement("a");
+                element.textContent = rawUrl;
+                element.setAttribute("href", safe);
+                element.setAttribute("target", "_blank");
+                element.setAttribute("rel", "noopener noreferrer");
+                if (trailing) {
+                    const frag = document.createDocumentFragment();
+                    frag.appendChild(element);
+                    frag.appendChild(document.createTextNode(trailing));
+                    element = frag;
+                }
+            } else {
+                element = document.createTextNode(match[4]);
             }
         }
 
@@ -1191,6 +1235,7 @@ async function restoreConversation(storedSession) {
     if (gen !== sessionGeneration) return false;
 
     sessionId = state.session_id || storedSession;
+    safeSessionSet(SESSION_STORAGE_KEY, sessionId);
     hideSessionBanner();
 
     resetRenderedMessages();
@@ -1216,6 +1261,13 @@ async function restoreConversation(storedSession) {
 
     renderRequirements(state.requirements);
     applyConversionState(state.conversion_state || emptyConversionState());
+    if (state.map_state && state.map_state.scope === "single" && (state.map_state.selected_listing_id || state.map_state.selected_property_id != null)) {
+        selectedMapPropertyKey = state.map_state.selected_listing_id
+            ? `live:${state.map_state.selected_listing_id}`
+            : `demo:${state.map_state.selected_property_id}`;
+    } else {
+        selectedMapPropertyKey = null;
+    }
     applyRecommendationState(state);
     setStatus("Connected", true);
     updateSendButton();
@@ -1340,8 +1392,18 @@ function renderRequirementsGroups(entryMap = {}) {
         ["Property type", [["Property Type", entryMap["Property Type"]]]],
         ["Configuration", [["Configuration", entryMap["Configuration"]]]],
         ["Furnishing", [["Furnishing", entryMap["Furnishing"]]]],
-        ["Area", [["Area", entryMap["Area"]]]],
-        ["Amenities", [["Amenities", entryMap["Amenities"]]]],
+        ["Area", [
+            ["Area", entryMap["Area"]],
+            ["Bathrooms", entryMap["Bathrooms"]],
+            ["Balconies", entryMap["Balconies"]],
+            ["Floor", entryMap["Floor"]],
+            ["Facing", entryMap["Facing"]],
+        ]],
+        ["Amenities", [
+            ["Amenities", entryMap["Amenities"]],
+            ["Parking", entryMap["Parking"]],
+            ["Transaction Type", entryMap["Transaction Type"]],
+        ]],
         ["Purchase timeline", [["Purchase Timeline", entryMap["Purchase Timeline"]], ["Possession Before", entryMap["Possession Before"]]]],
         ["Visit readiness", [["Visit Readiness", entryMap["Visit Readiness"]], ["Availability", entryMap["Availability"]]]]
     ];
@@ -1451,11 +1513,45 @@ function renderRequirements(requirements) {
         requirementsEmpty.hidden = true;
     }
     const entryMap = Object.fromEntries(entries);
-    if (hasValue(requirements.furnishing)) entryMap["Furnishing"] = String(requirements.furnishing);
-    if (hasValue(requirements.area)) entryMap["Area"] = String(requirements.area);
+    const fmtToken = (v) => String(v).replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    if (hasValue(requirements.furnishing)) entryMap["Furnishing"] = fmtToken(requirements.furnishing);
+    if (hasValue(requirements.area)) {
+        entryMap["Area"] = String(requirements.area);
+    } else {
+        const areaParts = [];
+        if (hasValue(requirements.min_carpet_area_sqft)) areaParts.push(`Min ${requirements.min_carpet_area_sqft} sq ft carpet`);
+        if (hasValue(requirements.min_super_area_sqft)) areaParts.push(`Min ${requirements.min_super_area_sqft} sq ft super`);
+        if (areaParts.length) entryMap["Area"] = areaParts.join(", ");
+    }
+    if (hasValue(requirements.min_bathrooms)) entryMap["Bathrooms"] = `Min ${requirements.min_bathrooms}`;
+    if (hasValue(requirements.min_balconies)) entryMap["Balconies"] = `Min ${requirements.min_balconies}`;
+    if (hasValue(requirements.floor_preference)) entryMap["Floor"] = fmtToken(requirements.floor_preference);
+    if (hasValue(requirements.facing)) entryMap["Facing"] = fmtToken(requirements.facing);
+    if (requirements.parking_required === true) entryMap["Parking"] = "Required";
+    if (hasValue(requirements.transaction_type)) entryMap["Transaction Type"] = fmtToken(requirements.transaction_type);
     if (hasValue(requirements.amenities)) {
         entryMap["Amenities"] = Array.isArray(requirements.amenities) ? requirements.amenities.join(", ") : String(requirements.amenities);
     }
+    // Also append active advanced requirements into requirementsList so text list and groups stay in sync
+    const advListEntries = [
+        ["Furnishing", entryMap["Furnishing"]],
+        ["Area", entryMap["Area"]],
+        ["Bathrooms", entryMap["Bathrooms"]],
+        ["Balconies", entryMap["Balconies"]],
+        ["Floor", entryMap["Floor"]],
+        ["Facing", entryMap["Facing"]],
+        ["Parking", entryMap["Parking"]],
+        ["Transaction Type", entryMap["Transaction Type"]],
+    ];
+    advListEntries.forEach(([label, value]) => {
+        if (!hasValue(value)) return;
+        const item = document.createElement("li");
+        item.append(
+            createTextElement("strong", "requirement-label", label),
+            createTextElement("span", "requirement-value", value)
+        );
+        requirementsList.appendChild(item);
+    });
     renderRequirementsGroups(entryMap);
 }
 
@@ -1857,12 +1953,19 @@ function createPropertyMediaPlaceholder(imageUrl, label = "Property image", hear
 }
 
 function formatPropertyCardTitle(property) {
-    if (hasValue(property && property.project_name)) {
-        return String(property.project_name).trim();
+    const projectName = property && (property.project_name_normalized || property.project_name);
+    if (hasValue(projectName)) {
+        return String(projectName).trim();
     }
     const cfg = hasValue(property && property.configuration) ? String(property.configuration).trim() : "";
     const ptype = hasValue(property && property.property_type) ? String(property.property_type).trim() : "";
-    const loc = hasValue(property && property.location) ? String(property.location).trim() : "";
+    const locParts = [
+        property && property.sub_locality,
+        property && property.locality,
+    ].filter(hasValue).map((s) => String(s).trim());
+    const loc = locParts.length
+        ? [...new Set(locParts)].join(", ")
+        : (hasValue(property && property.location) ? String(property.location).trim() : "");
     const typeLabel = ptype ? (ptype.toLowerCase() === "flat" ? "Apartment" : ptype) : "Property";
     const head = [cfg, typeLabel].filter(Boolean).join(" ");
     if (head && loc) return `${head} in ${loc}`;
@@ -1870,11 +1973,85 @@ function formatPropertyCardTitle(property) {
     return "Property Listing";
 }
 
+function createPropertyImageGallery(imageUrls, label = "Property image", fallbackImageUrl = null) {
+    const rawList = Array.isArray(imageUrls) ? imageUrls : [];
+    const safeList = [];
+    const seen = new Set();
+    [...rawList, fallbackImageUrl].forEach((u) => {
+        const safe = safeListingUrl(u);
+        if (safe && !seen.has(safe)) {
+            seen.add(safe);
+            safeList.push(safe);
+        }
+    });
+    if (safeList.length <= 1) {
+        return createPropertyMediaPlaceholder(safeList[0] || null, label);
+    }
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "property-gallery";
+    let idx = 0;
+
+    const stage = document.createElement("div");
+    stage.className = "property-media property-gallery-stage";
+    const img = document.createElement("img");
+    img.className = "property-media-img";
+    img.loading = "lazy";
+    stage.appendChild(img);
+
+    const controls = document.createElement("div");
+    controls.className = "property-gallery-controls";
+    const prevBtn = createTextElement("button", "card-btn gallery-nav-btn", "Previous");
+    prevBtn.type = "button";
+    prevBtn.setAttribute("aria-label", "Previous image");
+    const counter = createTextElement("span", "gallery-counter", "");
+    const nextBtn = createTextElement("button", "card-btn gallery-nav-btn", "Next");
+    nextBtn.type = "button";
+    nextBtn.setAttribute("aria-label", "Next image");
+    const fullLink = createTextElement("a", "gallery-full-link", "Full image");
+    fullLink.target = "_blank";
+    fullLink.rel = "noopener noreferrer";
+
+    const renderSlide = () => {
+        const currentUrl = safeList[idx];
+        stage.replaceChildren(img);
+        img.src = currentUrl;
+        img.alt = `${label || "Property image"} (${idx + 1} of ${safeList.length})`;
+        counter.textContent = `${idx + 1} / ${safeList.length}`;
+        fullLink.href = currentUrl;
+    };
+
+    img.addEventListener("error", () => {
+        if (img.parentNode === stage) {
+            const fallback = document.createElement("div");
+            fallback.className = "property-media-fallback";
+            fallback.setAttribute("aria-hidden", "true");
+            stage.replaceChild(fallback, img);
+        }
+    });
+
+    prevBtn.addEventListener("click", () => {
+        idx = (idx - 1 + safeList.length) % safeList.length;
+        renderSlide();
+    });
+    nextBtn.addEventListener("click", () => {
+        idx = (idx + 1) % safeList.length;
+        renderSlide();
+    });
+
+    renderSlide();
+    controls.append(prevBtn, counter, nextBtn, fullLink);
+    wrapper.append(stage, controls);
+    return wrapper;
+}
+
 function openDemoPropertyDetailModal(property, match = null, position = null) {
     if (!propertyDetailModalEl || !propertyDetailModalBodyEl || !property) return;
     propertyDetailModalBodyEl.replaceChildren();
     const titleText = formatPropertyCardTitle(property);
-    propertyDetailModalBodyEl.appendChild(createPropertyMediaPlaceholder(property.image_url, titleText));
+    propertyDetailModalBodyEl.appendChild(
+        createPropertyImageGallery(property.gallery_urls, titleText, property.thumbnail_url || property.image_url)
+    );
     propertyDetailModalBodyEl.appendChild(createTextElement("h4", "modal-property-title", titleText));
 
     let provLabel = "Source / Verification Unknown";
@@ -1892,18 +2069,48 @@ function openDemoPropertyDetailModal(property, match = null, position = null) {
         grid.append(createTextElement("dt", "", label), createTextElement("dd", "", String(val)));
     };
     addSpec("Price", getPropertyPrice(property) || "Not recorded");
+    addSpec("Project", property.project_name_normalized || property.project_name);
+    addSpec("Locality", [property.sub_locality, property.locality].filter(hasValue).join(", "));
     addSpec("Location", property.location);
     addSpec("Property Type", property.property_type);
     addSpec("Configuration", property.configuration);
+    addSpec("Carpet Area", hasValue(property.carpet_area_sqft) ? `${property.carpet_area_sqft} sq ft` : null);
+    addSpec("Super Area", hasValue(property.super_area_sqft) ? `${property.super_area_sqft} sq ft` : null);
     addSpec("Area", property.area_text);
     addSpec("Furnishing", property.furnishing);
     addSpec("Bathrooms", property.bathrooms);
+    addSpec("Balconies", property.balconies);
+    addSpec(
+        "Floor",
+        hasValue(property.floor_number)
+            ? (hasValue(property.total_floors) ? `${property.floor_number} of ${property.total_floors}` : String(property.floor_number))
+            : null
+    );
+    addSpec(
+        "Parking",
+        hasValue(property.parking_type)
+            ? (hasValue(property.parking_count) ? `${property.parking_count} ${property.parking_type}` : String(property.parking_type))
+            : null
+    );
+    addSpec("Facing", property.facing);
+    addSpec("Ownership", property.ownership);
+    addSpec("Transaction Type", property.transaction_type);
+    addSpec("Historical Possession", property.historical_possession_status);
     addSpec("Amenities", property.amenities);
     addSpec("Nearby Locations", property.nearby_locations);
     addSpec("Availability", property.availability_status || "Not recorded (unverified)");
     addSpec("Possession", formatDate(property.possession_date) || "Not recorded");
     addSpec("Listing Source", property.source_name || "Historical dataset");
     addSpec("Property ID", property.property_id);
+    if (property.price_conflict_status && property.price_conflict_status !== "NONE") {
+        addSpec("Price Notice", String(property.price_conflict_status).replace(/_/g, " "));
+    }
+    if (property.duplicate_group && hasValue(property.duplicate_group.member_count)) {
+        addSpec(
+            "Listing Group",
+            `${property.duplicate_group.classification} (${property.duplicate_group.member_count} records)`
+        );
+    }
     propertyDetailModalBodyEl.appendChild(grid);
 
     if (hasValue(property.description)) {
@@ -1933,7 +2140,7 @@ function createPropertyCard(property, match, position = null, options = {}) {
 
     card.className = "property-card compact-property-card";
     const titleText = formatPropertyCardTitle(property);
-    card.appendChild(createPropertyMediaPlaceholder(property && property.image_url, titleText));
+    card.appendChild(createPropertyMediaPlaceholder(property && (property.thumbnail_url || property.image_url), titleText));
 
     const headerRow = document.createElement("div");
     headerRow.className = "card-header-row";
@@ -1967,11 +2174,41 @@ function createPropertyCard(property, match, position = null, options = {}) {
     }
     card.appendChild(badgeRow);
 
-    const summaryLine = [property.configuration, property.location, property.area_text, property.furnishing]
+    const areaSummary = hasValue(property.carpet_area_sqft)
+        ? `${property.carpet_area_sqft} sq ft carpet`
+        : (hasValue(property.super_area_sqft) ? `${property.super_area_sqft} sq ft super` : property.area_text);
+    const locSummary = [...new Set(
+        [property.sub_locality, property.locality, property.location].filter(hasValue).map((s) => String(s).trim())
+    )].join(", ");
+    const furnSummary = hasValue(property.furnishing)
+        ? String(property.furnishing).replace(/_/g, "-").replace(/\b\w/g, (c) => c.toUpperCase())
+        : null;
+    const summaryLine = [
+        property.configuration,
+        locSummary,
+        areaSummary,
+        furnSummary,
+        hasValue(property.bathrooms) ? `${property.bathrooms} bath` : null,
+        hasValue(property.balconies) ? `${property.balconies} balcony` : null,
+        hasValue(property.floor_number)
+            ? (hasValue(property.total_floors) ? `Floor ${property.floor_number}/${property.total_floors}` : `Floor ${property.floor_number}`)
+            : null,
+        hasValue(property.facing) ? `${String(property.facing).replace(/_/g, "-")} facing` : null,
+    ]
         .filter(hasValue)
         .join(" · ");
     if (summaryLine) {
         card.appendChild(createTextElement("p", "card-summary-meta", summaryLine));
+    }
+    if (property.price_conflict_status && property.price_conflict_status !== "NONE") {
+        appendPropertyField(card, "Price Caution", "Historical description price conflict flagged");
+    }
+    if (property.duplicate_group && Number(property.duplicate_group.member_count) > 1) {
+        appendPropertyField(
+            card,
+            "Grouped Records",
+            `${property.duplicate_group.member_count} equivalent historical records`
+        );
     }
     if (hasValue(property.price_note)) {
         appendPropertyField(card, "Price Note", property.price_note);
@@ -2047,7 +2284,7 @@ function createLiveListingCard(listing, position = null, options = {}) {
 
     card.appendChild(
         createPropertyMediaPlaceholder(
-            listing && listing.image_url,
+            listing && (listing.thumbnail_url || listing.image_url),
             hasValue(listing && listing.title) ? listing.title : "Live listing",
             hasTrustedIdentity
                 ? {
@@ -2131,7 +2368,7 @@ function createLiveListingCard(listing, position = null, options = {}) {
         const link = createTextElement(
             "a",
             "live-listing-link",
-            "View listing"
+            "View Original Listing"
         );
 
         link.href = href;
@@ -2212,9 +2449,16 @@ async function reconcileSessionState({ includeMessages = false } = {}) {
         const state = await resp.json();
         if (gen !== sessionGeneration) return { ok: false };
 
+        let latestCustomerContent = null;
         if (includeMessages && msgResp && msgResp.ok) {
             const messages = await msgResp.json();
             if (gen !== sessionGeneration) return { ok: false };
+            if (Array.isArray(messages)) {
+                const custMsgs = messages.filter((m) => m && m.role === "customer");
+                if (custMsgs.length > 0) {
+                    latestCustomerContent = String(custMsgs[custMsgs.length - 1].content || "").trim();
+                }
+            }
             if (chatContainer && Array.isArray(messages)) {
                 resetRenderedMessages();
                 messages
@@ -2244,7 +2488,7 @@ async function reconcileSessionState({ includeMessages = false } = {}) {
                 recommendationState
             );
         }
-        return { ok: true, state };
+        return { ok: true, state, latestCustomerContent };
     } catch {
         return { ok: false };
     }
@@ -2425,7 +2669,11 @@ function openSavedPropertyDetailModal(interest) {
 
     propertyDetailModalBodyEl.replaceChildren();
     propertyDetailModalBodyEl.appendChild(
-        createPropertyMediaPlaceholder(live && live.image_url, interest.title || "Saved Property")
+        createPropertyImageGallery(
+            live && live.gallery_urls,
+            interest.title || "Saved Property",
+            (live && (live.thumbnail_url || live.image_url)) || interest.image_url
+        )
     );
     propertyDetailModalBodyEl.appendChild(
         createTextElement("h4", "modal-property-title", interest.title || "Live Listing")
@@ -3321,6 +3569,10 @@ function clearProperties() {
 
 function applyRecommendationState(data) {
     if (!data || typeof data !== "object") return;
+    if (data.next_action && data.next_action.action === "show_map") {
+        // Map navigation turns must preserve the existing search-result snapshot.
+        return;
+    }
 
     const outcome = data.search_outcome && typeof data.search_outcome === "object"
         ? data.search_outcome
@@ -3404,6 +3656,9 @@ function applyRecommendationState(data) {
 
 function renderProperties(properties, liveListings, matchSummaries, meta = {}) {
     clearProperties();
+    if (typeof renderMapMarkers === "function") {
+        renderMapMarkers([...(Array.isArray(properties) ? properties : []), ...(Array.isArray(liveListings) ? liveListings : [])]);
+    }
 
     if (!propertiesList) {
         return;
@@ -3597,8 +3852,13 @@ async function sendMessage(message, { fromVoice = false } = {}) {
     updateSendButton();
 
     if (msgInput) {
+        if (!fromVoice) {
+            msgInput.value = "";
+            autoResizeInput();
+        }
         msgInput.disabled = true;
     }
+    updateSendButton();
     if (chatContainer) {
         chatContainer.setAttribute("aria-busy", "true");
     }
@@ -3611,6 +3871,11 @@ async function sendMessage(message, { fromVoice = false } = {}) {
     showTypingIndicator();
 
     try {
+        if (initPromise) {
+            await initPromise;
+        }
+        if (requestGen !== sessionGeneration) return null;
+
         if (!sessionId) {
             await createConversation();
         }
@@ -3631,6 +3896,8 @@ async function sendMessage(message, { fromVoice = false } = {}) {
             safeSessionRemove(SESSION_STORAGE_KEY);
 
             sessionId = null;
+            resetConversationUI();
+            showToast("Previous conversation expired; started a fresh conversation.", "info");
 
             await createConversation();
 
@@ -3682,6 +3949,57 @@ async function sendMessage(message, { fromVoice = false } = {}) {
 
         // Callback status card (if applicable).
         renderCallbackStatus(data);
+        if (data && data.next_action && data.next_action.action === "show_map") {
+            const mapItems = [
+                ...(Array.isArray(data.matched_properties) ? data.matched_properties : []),
+                ...(Array.isArray(data.live_listings) ? data.live_listings : []),
+            ];
+            const existingBatch = [
+                ...(Array.isArray(recommendationState.matchedProperties) ? recommendationState.matchedProperties : []),
+                ...(Array.isArray(recommendationState.liveListings) ? recommendationState.liveListings : []),
+            ];
+            let selectedTarget = null;
+            if (mapItems.length === 1) {
+                selectedTarget = mapItems[0];
+                selectedMapPropertyKey = getMapItemKey(selectedTarget);
+            } else {
+                selectedMapPropertyKey = null;
+            }
+            if (mapItems.length === 1 && existingBatch.length > 1) {
+                const tLid = selectedTarget && selectedTarget.listing_id ? String(selectedTarget.listing_id) : null;
+                const tPid = selectedTarget && selectedTarget.property_id != null ? String(selectedTarget.property_id) : null;
+                const mergeTarget = (it) => {
+                    const sameLid = tLid && it && it.listing_id && String(it.listing_id) === tLid;
+                    const samePid = tPid && it && it.property_id != null && String(it.property_id) === tPid;
+                    return (sameLid || samePid) ? { ...it, ...selectedTarget } : it;
+                };
+                lastMappedItems = existingBatch.map(mergeTarget);
+                if (Array.isArray(recommendationState.liveListings) && recommendationState.liveListings.length > 0) {
+                    recommendationState.liveListings = recommendationState.liveListings.map(mergeTarget);
+                }
+                if (Array.isArray(recommendationState.matchedProperties) && recommendationState.matchedProperties.length > 0) {
+                    recommendationState.matchedProperties = recommendationState.matchedProperties.map(mergeTarget);
+                }
+            } else if (mapItems.length > 0) {
+                lastMappedItems = mapItems;
+                if (Array.isArray(recommendationState.liveListings) && recommendationState.liveListings.length > 0) {
+                    recommendationState.liveListings = recommendationState.liveListings.map((it) => {
+                        const hit = mapItems.find((m) => m && it && m.listing_id && it.listing_id && String(m.listing_id) === String(it.listing_id));
+                        return hit ? { ...it, ...hit } : it;
+                    });
+                }
+                if (Array.isArray(recommendationState.matchedProperties) && recommendationState.matchedProperties.length > 0) {
+                    recommendationState.matchedProperties = recommendationState.matchedProperties.map((it) => {
+                        const hit = mapItems.find((m) => m && it && m.property_id != null && it.property_id != null && String(m.property_id) === String(it.property_id));
+                        return hit ? { ...it, ...hit } : it;
+                    });
+                }
+            }
+            switchView("maps");
+            if (lastMappedItems.length > 0) {
+                renderMapMarkers(lastMappedItems);
+            }
+        }
 
         // Structured customer requirements.
         renderRequirements(data.requirements);
@@ -3694,12 +4012,6 @@ async function sendMessage(message, { fromVoice = false } = {}) {
         // Matched property cards (preserving previous batch on non-search turns).
         applyRecommendationState(data);
 
-        // Clear input only after successful completion.
-        if (msgInput) {
-            msgInput.value = "";
-            autoResizeInput();
-        }
-
         setStatus("Connected", true);
 
         return data;
@@ -3711,13 +4023,15 @@ async function sendMessage(message, { fromVoice = false } = {}) {
 
         hideTypingIndicator();
 
-        // Preserve the original message for retry.
-        if (msgInput) {
-            msgInput.value = cleanMessage;
-        }
-
         const rec = sessionId ? await reconcileSessionState({ includeMessages: true }) : { ok: false };
         if (requestGen !== sessionGeneration) return null;
+
+        const alreadyCommitted = Boolean(rec.ok && rec.latestCustomerContent === cleanMessage);
+        // Preserve the original message for retry only if it was not already committed and no newer draft exists.
+        if (msgInput && !fromVoice && !alreadyCommitted && !msgInput.value.trim()) {
+            msgInput.value = cleanMessage;
+            autoResizeInput();
+        }
 
         const errMsg = rec.ok
             ? "The response was interrupted, so I refreshed your saved conversation state. Check above before resending."
@@ -5094,7 +5408,7 @@ function closeMobileDrawer() {
 }
 
 function switchView(viewKey) {
-    const valid = new Set(["home", "assistant", "properties", "saved", "compare", "requirements", "callbacks", "settings"]);
+    const valid = new Set(["home", "assistant", "properties", "maps", "saved", "compare", "requirements", "callbacks", "settings"]);
     const target = valid.has(viewKey) ? viewKey : "home";
     activeView = target;
 
@@ -5117,6 +5431,17 @@ function switchView(viewKey) {
 
     if (target === "compare") {
         renderCompareView();
+    }
+    if (target === "maps") {
+        initPropertyMap();
+        setTimeout(() => {
+            if (propertyMapInstance && typeof propertyMapInstance.invalidateSize === "function") {
+                propertyMapInstance.invalidateSize();
+            }
+            if (lastMappedItems.length > 0) {
+                renderMapMarkers(lastMappedItems);
+            }
+        }, 60);
     }
     if (target !== "assistant" && target !== "home") {
         if (handsFree || voiceState === "listening" || voiceState === "requesting_microphone") {
@@ -5514,7 +5839,12 @@ async function init() {
     await checkBackend();
 
     // Restore or create conversation.
-    await initializeConversation();
+    initPromise = initializeConversation();
+    try {
+        await initPromise;
+    } finally {
+        initPromise = null;
+    }
 
     updateSendButton();
 }
@@ -5532,6 +5862,7 @@ if (typeof module !== "undefined" && module.exports) {
         splitTableRow,
         createPropertyCard,
         createLiveListingCard,
+        createPropertyImageGallery,
         createCallbackCard,
         createMatchSection,
         splitForSpeech,
@@ -5588,4 +5919,414 @@ if (typeof module !== "undefined" && module.exports) {
         handleMicClick,
         resumeHandsFree,
     };
+}
+
+// ==================================================
+// BATCH 2: INTERACTIVE MAPS, GEOLOCATION & ROUTING
+// ==================================================
+
+let propertyMapInstance = null;
+let propertyMapMarkersLayer = null;
+let propertyMapRouteLayer = null;
+let userOriginCoords = null;
+
+function setMapStatus(message, isError = false) {
+    const el = document.getElementById("map-status");
+    if (!el) return;
+    if (!message) {
+        el.hidden = true;
+        el.textContent = "";
+        return;
+    }
+    el.hidden = false;
+    el.textContent = message;
+    el.dataset.state = isError ? "error" : "info";
+}
+
+function initPropertyMap() {
+    const container = document.getElementById("property-map");
+    if (!container) return null;
+    if (typeof window.L === "undefined") {
+        if (!document.getElementById("leaflet-dynamic-css") && document.head) {
+            const link = document.createElement("link");
+            link.id = "leaflet-dynamic-css";
+            link.rel = "stylesheet";
+            link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+            document.head.appendChild(link);
+        }
+        if (!document.getElementById("leaflet-dynamic-js") && document.head) {
+            const script = document.createElement("script");
+            script.id = "leaflet-dynamic-js";
+            script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+            script.onload = () => {
+                initPropertyMap();
+                if (propertyMapInstance && typeof propertyMapInstance.invalidateSize === "function") {
+                    propertyMapInstance.invalidateSize();
+                }
+                if (lastMappedItems.length > 0) {
+                    renderMapMarkers(lastMappedItems);
+                }
+            };
+            document.head.appendChild(script);
+        }
+        return null;
+    }
+    if (propertyMapInstance) return propertyMapInstance;
+
+    propertyMapInstance = window.L.map(container).setView([12.9716, 77.5946], 11);
+    window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: "&copy; OpenStreetMap contributors",
+    }).addTo(propertyMapInstance);
+    propertyMapMarkersLayer = window.L.layerGroup().addTo(propertyMapInstance);
+    propertyMapRouteLayer = window.L.layerGroup().addTo(propertyMapInstance);
+    return propertyMapInstance;
+}
+
+let lastMappedItems = [];
+let selectedMapPropertyKey = null;
+
+function getMapItemKey(item) {
+    if (!item || typeof item !== "object") return null;
+    if (item.listing_id != null && String(item.listing_id).trim() !== "") {
+        const src = String(item.canonical_source || item.source || "").trim().toLowerCase();
+        return src ? `live:${src}:${String(item.listing_id)}` : `live:${String(item.listing_id)}`;
+    }
+    if (item.property_id != null) {
+        return `demo:${String(item.property_id)}`;
+    }
+    return null;
+}
+
+function matchesMapSelection(item, selKey) {
+    if (!selKey || !item || typeof item !== "object") return false;
+    const itemKey = getMapItemKey(item);
+    if (itemKey === selKey) return true;
+    if (selKey.startsWith("live:") && item.listing_id != null) {
+        const selLid = selKey.split(":").pop();
+        return String(item.listing_id) === selLid;
+    }
+    if (selKey.startsWith("demo:") && item.property_id != null) {
+        return `demo:${String(item.property_id)}` === selKey;
+    }
+    return false;
+}
+
+function formatMapPropertyTitle(item, idx) {
+    const prefix = Number.isInteger(idx) && idx >= 0 ? `#${idx + 1} ` : "";
+    if (item && hasValue(item.title)) {
+        return `${prefix}${String(item.title).trim()}`;
+    }
+    return `${prefix}${formatPropertyCardTitle(item)}`;
+}
+
+function formatMapPropertyPrice(item) {
+    if (!item || typeof item !== "object") return "Price unavailable";
+    if (
+        item.inventory === "live" ||
+        hasValue(item.price_text) ||
+        hasValue(item.price)
+    ) {
+        return formatLivePrice(item);
+    }
+    return getPropertyPrice(item) || "Price unavailable";
+}
+
+function renderMapMarkers(items = []) {
+    lastMappedItems = Array.isArray(items) ? items : [];
+    const propSelect = document.getElementById("map-property-select");
+    const unavailEl = document.getElementById("map-unavailable-list");
+    if (propSelect) {
+        propSelect.replaceChildren();
+        const defOpt = document.createElement("option");
+        defOpt.value = "";
+        defOpt.textContent = "Select mapped property...";
+        propSelect.appendChild(defOpt);
+    }
+
+    const map = initPropertyMap();
+    if (!map || !propertyMapMarkersLayer) return 0;
+    propertyMapMarkersLayer.clearLayers();
+    const bounds = [];
+    let count = 0;
+    const unavailNames = [];
+    const localityGroups = new Map();
+    const markerByIdx = new Map();
+    let matchedSelectIdx = -1;
+    let projectMappedCount = 0;
+    let approxMappedCount = 0;
+
+    lastMappedItems.forEach((item, idx) => {
+        const title = formatMapPropertyTitle(item, idx);
+        const lat = Number(item && item.latitude);
+        const lon = Number(item && item.longitude);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) {
+            unavailNames.push(title);
+            return;
+        }
+        const precision = item.location_precision || (item.location_verified ? "verified" : "approximate");
+        if (propSelect) {
+            const opt = document.createElement("option");
+            opt.value = String(idx);
+            opt.textContent = `${title} (${precision})`;
+            propSelect.appendChild(opt);
+        }
+        if (selectedMapPropertyKey && matchesMapSelection(item, selectedMapPropertyKey)) {
+            matchedSelectIdx = idx;
+        }
+        if (precision === "locality" || precision === "approximate") {
+            approxMappedCount += 1;
+            const cKey = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+            if (!localityGroups.has(cKey)) {
+                localityGroups.set(cKey, { lat, lon, entries: [] });
+            }
+            localityGroups.get(cKey).entries.push({ item, idx });
+            return;
+        }
+        projectMappedCount += 1;
+        count += 1;
+        bounds.push([lat, lon]);
+        const price = formatMapPropertyPrice(item);
+        const source = item.source || item.source_name || "Listing";
+        const popupEl = document.createElement("div");
+        popupEl.appendChild(createTextElement("strong", "", title));
+        popupEl.appendChild(createTextElement("div", "", `${price} · ${source}`));
+        popupEl.appendChild(createTextElement("div", "", `Precision: ${precision}`));
+        const marker = window.L.marker([lat, lon]);
+        marker.bindPopup(popupEl);
+        if (typeof marker.on === "function") {
+            marker.on("click", () => {
+                selectedMapPropertyKey = getMapItemKey(item);
+                const ps = document.getElementById("map-property-select");
+                if (ps) ps.value = String(idx);
+            });
+        }
+        marker.addTo(propertyMapMarkersLayer);
+        markerByIdx.set(idx, marker);
+    });
+
+    localityGroups.forEach((grp) => {
+        count += 1;
+        bounds.push([grp.lat, grp.lon]);
+        const popupEl = document.createElement("div");
+        popupEl.appendChild(
+            createTextElement(
+                "strong",
+                "",
+                `Approximate locality area (not a verified boundary) · ${grp.entries.length} ${grp.entries.length === 1 ? "property" : "properties"}`
+            )
+        );
+        grp.entries.forEach(({ item, idx }) => {
+            const row = document.createElement("div");
+            const t = formatMapPropertyTitle(item, idx);
+            const p = formatMapPropertyPrice(item);
+            row.appendChild(document.createTextNode(`${t} · ${p} `));
+            if (grp.entries.length > 1) {
+                const selBtn = document.createElement("button");
+                selBtn.type = "button";
+                selBtn.textContent = `Select #${idx + 1}`;
+                selBtn.addEventListener("click", () => {
+                    selectedMapPropertyKey = getMapItemKey(item);
+                    const ps = document.getElementById("map-property-select");
+                    if (ps) ps.value = String(idx);
+                });
+                row.appendChild(selBtn);
+            }
+            popupEl.appendChild(row);
+        });
+        popupEl.appendChild(createTextElement("div", "", "Precision: locality (approximate)"));
+        const layer = typeof window.L.circle === "function"
+            ? window.L.circle([grp.lat, grp.lon], { radius: 450, weight: 2, fillOpacity: 0.18 })
+            : window.L.marker([grp.lat, grp.lon]);
+        layer.bindPopup(popupEl);
+        if (grp.entries.length === 1 && typeof layer.on === "function") {
+            const { item, idx } = grp.entries[0];
+            layer.on("click", () => {
+                selectedMapPropertyKey = getMapItemKey(item);
+                const ps = document.getElementById("map-property-select");
+                if (ps) ps.value = String(idx);
+            });
+        }
+        layer.addTo(propertyMapMarkersLayer);
+        grp.entries.forEach(({ idx }) => markerByIdx.set(idx, layer));
+    });
+
+    if (propSelect) {
+        propSelect.value = matchedSelectIdx >= 0 ? String(matchedSelectIdx) : "";
+    }
+    if (matchedSelectIdx >= 0 && markerByIdx.has(matchedSelectIdx)) {
+        const targetLayer = markerByIdx.get(matchedSelectIdx);
+        if (targetLayer && typeof targetLayer.openPopup === "function") {
+            targetLayer.openPopup();
+        }
+    }
+
+    if (unavailEl) {
+        unavailEl.replaceChildren();
+        if (unavailNames.length > 0) {
+            unavailEl.appendChild(
+                createTextElement("p", "", `Properties without coordinates (${unavailNames.length}): ${unavailNames.join("; ")}`)
+            );
+            unavailEl.hidden = false;
+        } else {
+            unavailEl.hidden = true;
+        }
+    }
+
+    const totalMatching = recommendationState
+        && recommendationState.providerCoverage
+        && Number.isInteger(recommendationState.providerCoverage.total_retained)
+        ? recommendationState.providerCoverage.total_retained
+        : null;
+    const totalSuffix = totalMatching !== null ? ` (${totalMatching} total matching)` : "";
+    const countsSummary = `Displayed: ${lastMappedItems.length}${totalSuffix} · Property/project: ${projectMappedCount} · Approximate locality: ${approxMappedCount} · Unavailable: ${unavailNames.length}`;
+
+    if (bounds.length > 0) {
+        map.fitBounds(bounds, { padding: [24, 24], maxZoom: 15 });
+        setMapStatus(countsSummary);
+    } else {
+        setMapStatus(`No properties with resolved coordinates in the current batch. ${countsSummary}`);
+    }
+    return count;
+}
+
+function requestCurrentLocation(onSuccess, onError) {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+        const msg = "Browser geolocation is unavailable.";
+        setMapStatus(msg, true);
+        if (onError) onError(msg);
+        return;
+    }
+    setMapStatus("Requesting your current location...");
+    navigator.geolocation.getCurrentPosition(
+        (pos) => {
+            userOriginCoords = {
+                latitude: pos.coords.latitude,
+                longitude: pos.coords.longitude,
+            };
+            setMapStatus("Current location set.");
+            if (onSuccess) onSuccess(userOriginCoords);
+        },
+        (err) => {
+            const msg = err && err.code === 1
+                ? "Location permission denied. You can enter a starting address manually."
+                : "Unable to determine your current location.";
+            setMapStatus(msg, true);
+            if (onError) onError(msg);
+        },
+        { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+    );
+}
+
+async function calculateAndRenderRoute(destLat, destLon, precision = "unknown") {
+    if (!userOriginCoords) {
+        setMapStatus("Please set your current location or starting coordinates first.", true);
+        return null;
+    }
+    const modeEl = document.getElementById("map-travel-mode");
+    const mode = modeEl ? modeEl.value : "driving";
+    try {
+        const res = await fetch("/api/location/route", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                origin_lat: userOriginCoords.latitude,
+                origin_lon: userOriginCoords.longitude,
+                dest_lat: destLat,
+                dest_lon: destLon,
+                travel_mode: mode,
+                destination_precision: precision,
+            }),
+        });
+        if (!res.ok) {
+            setMapStatus("Routing service unavailable right now.", true);
+            return null;
+        }
+        const data = await res.json();
+        const route = data && data.route;
+        if (route && propertyMapRouteLayer && typeof window.L !== "undefined") {
+            propertyMapRouteLayer.clearLayers();
+            if (Array.isArray(route.geometry) && route.geometry.length > 0) {
+                window.L.polyline(route.geometry, { weight: 4 }).addTo(propertyMapRouteLayer);
+            }
+        }
+        const summaryEl = document.getElementById("map-route-summary");
+        if (summaryEl && route) {
+            summaryEl.replaceChildren();
+            summaryEl.appendChild(
+                createTextElement(
+                    "p",
+                    "",
+                    `${route.travel_mode.toUpperCase()}: ${route.distance_km} km · ~${route.duration_minutes} min (${route.attribution})`
+                )
+            );
+            if (route.destination_precision === "locality" || route.destination_precision === "approximate" || route.destination_precision === "unknown") {
+                summaryEl.appendChild(
+                    createTextElement(
+                        "p",
+                        "map-approx-caveat",
+                        "Note: destination coordinates are approximate (locality-level), not an exact apartment pin."
+                    )
+                );
+            }
+            const navHref = safeListingUrl(route.external_navigation_url);
+            if (navHref) {
+                const a = createTextElement("a", "card-btn", "Open in OpenStreetMap");
+                a.href = navHref;
+                a.target = "_blank";
+                a.rel = "noopener noreferrer";
+                summaryEl.appendChild(a);
+            }
+            summaryEl.hidden = false;
+        }
+        return route;
+    } catch (err) {
+        setMapStatus("Unable to calculate route.", true);
+        return null;
+    }
+}
+
+const mapPropSelectEl = document.getElementById("map-property-select");
+if (mapPropSelectEl && typeof mapPropSelectEl.addEventListener === "function") {
+    mapPropSelectEl.addEventListener("change", () => {
+        const idx = mapPropSelectEl.value !== "" ? Number(mapPropSelectEl.value) : -1;
+        const item = idx >= 0 && idx < lastMappedItems.length ? lastMappedItems[idx] : null;
+        selectedMapPropertyKey = item ? getMapItemKey(item) : null;
+    });
+}
+const mapCalcRouteBtn = document.getElementById("map-calc-route-btn");
+if (mapCalcRouteBtn) {
+    mapCalcRouteBtn.addEventListener("click", () => {
+        const propSelect = document.getElementById("map-property-select");
+        const originInput = document.getElementById("map-origin-input");
+        if (originInput && originInput.value && originInput.value.includes(",")) {
+            const parts = originInput.value.split(",").map((p) => Number(p.trim()));
+            if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+                userOriginCoords = { latitude: parts[0], longitude: parts[1] };
+            }
+        }
+        const idx = propSelect && propSelect.value !== "" ? Number(propSelect.value) : 0;
+        const targetItem = lastMappedItems[idx];
+        if (!targetItem || !Number.isFinite(Number(targetItem.latitude)) || !Number.isFinite(Number(targetItem.longitude))) {
+            setMapStatus("Please select a property with resolved coordinates.", true);
+            return;
+        }
+        calculateAndRenderRoute(
+            Number(targetItem.latitude),
+            Number(targetItem.longitude),
+            targetItem.location_precision || "approximate"
+        );
+    });
+}
+const mapUseLocBtn = document.getElementById("map-use-location-btn");
+if (mapUseLocBtn) {
+    mapUseLocBtn.addEventListener("click", () => requestCurrentLocation());
+}
+const mapClearRouteBtn = document.getElementById("map-clear-route-btn");
+if (mapClearRouteBtn) {
+    mapClearRouteBtn.addEventListener("click", () => {
+        if (propertyMapRouteLayer) propertyMapRouteLayer.clearLayers();
+        const summaryEl = document.getElementById("map-route-summary");
+        if (summaryEl) summaryEl.hidden = true;
+    });
 }

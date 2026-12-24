@@ -17,6 +17,7 @@ import dataclasses
 from datetime import date, datetime, time
 import logging
 import re
+import time as _time
 from typing import Any, Dict, List, Mapping, Optional
 from zoneinfo import ZoneInfo
 
@@ -34,6 +35,8 @@ from ..tools.schemas import (
     RecordConsentRequest,
     NearbyAmenitiesRequest,
     RecommendPropertiesRequest,
+    CalculateRouteRequest,
+    EvaluateCommuteRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -75,6 +78,7 @@ from ...models import (
     CallbackRequest,
 )
 
+from backend.services.inventory.telemetry import ExecutionTelemetryRecorder
 from backend.services.property_search import PropertySearchService
 from backend.services.location_normalizer import suggest_locations
 from backend.services.match_summary import build_match_summary
@@ -474,6 +478,10 @@ def execute_tool(
         Schema = NearbyAmenitiesRequest
     elif tool_name == "recommend_properties":
         Schema = RecommendPropertiesRequest
+    elif tool_name == "calculate_route":
+        Schema = CalculateRouteRequest
+    elif tool_name == "evaluate_commute":
+        Schema = EvaluateCommuteRequest
     else:
         return {"error": "unknown_tool", "tool": tool_name}
 
@@ -990,11 +998,44 @@ def execute_tool(
         request, applied_defaults = _apply_saved_to_live_request(
             session, conversation_id, request
         )
+        criteria_dict = request.model_dump(exclude_none=True, exclude={"exploratory"})
+        if conversation_id is not None:
+            conv_obj = session.get(Conversation, conversation_id)
+            if conv_obj is not None and isinstance(conv_obj.temp_requirements, dict):
+                adv = conv_obj.temp_requirements.get("advanced_filters")
+                if isinstance(adv, dict):
+                    for ak in (
+                        "furnishing",
+                        "min_bathrooms",
+                        "min_carpet_area_sqft",
+                        "floor_preference",
+                        "parking_required",
+                        "facing",
+                        "transaction_type",
+                    ):
+                        if adv.get(ak) is not None and ak not in criteria_dict:
+                            criteria_dict[ak] = (
+                                float(adv[ak]) if ak == "min_carpet_area_sqft" else adv[ak]
+                            )
         return {
             "tool": tool_name,
             "_async_pending": True,
-            "criteria": request.model_dump(exclude_none=True, exclude={"exploratory"}),
+            "criteria": criteria_dict,
             "applied_defaults": applied_defaults,
+        }
+
+    if tool_name == "calculate_route":
+        return {
+            "tool": tool_name,
+            "_async_pending": True,
+            "arguments": request.model_dump(mode="json", exclude_none=True),
+        }
+
+    if tool_name == "evaluate_commute":
+        return {
+            "tool": tool_name,
+            "_async_pending": True,
+            "arguments": request.model_dump(mode="json", exclude_none=True),
         }
 
     # ---------------------------------------------------------------
@@ -1048,9 +1089,51 @@ def execute_tool(
                 }
             )
         _sync_requirements_from_search(session, conversation_id, request)
+        # Sync explicit non-exploratory advanced filters into temp_requirements["advanced_filters"]
+        if conversation_id is not None and not getattr(request, "exploratory", False):
+            conv_obj = session.get(Conversation, conversation_id)
+            if conv_obj is not None:
+                temp_reqs = dict(conv_obj.temp_requirements or {})
+                saved_adv = dict(temp_reqs.get("advanced_filters") or {})
+                adv_changed = False
+                for ak in (
+                    "furnishing",
+                    "min_bathrooms",
+                    "min_balconies",
+                    "min_carpet_area_sqft",
+                    "min_super_area_sqft",
+                    "floor_preference",
+                    "parking_required",
+                    "facing",
+                    "transaction_type",
+                ):
+                    if ak in request.model_fields_set:
+                        val = getattr(request, ak, None)
+                        if val is not None:
+                            saved_adv[ak] = str(val) if ak in {"min_carpet_area_sqft", "min_super_area_sqft"} else val
+                            adv_changed = True
+                if adv_changed:
+                    temp_reqs["advanced_filters"] = saved_adv
+                    conv_obj.temp_requirements = temp_reqs
+                    session.flush()
         request, applied_defaults = _apply_saved_requirements(
             session, conversation_id, request
         )
+        # Apply persisted advanced_filters from conversation.temp_requirements unless overridden
+        if conversation_id is not None:
+            conv_obj = session.get(Conversation, conversation_id)
+            if conv_obj is not None and isinstance(conv_obj.temp_requirements, dict):
+                adv = conv_obj.temp_requirements.get("advanced_filters")
+                if isinstance(adv, dict):
+                    adv_updates = {}
+                    for ak, av in adv.items():
+                        if ak not in request.model_fields_set and hasattr(request, ak) and getattr(request, ak, None) is None:
+                            adv_updates[ak] = av
+                    if adv_updates:
+                        request = request.model_copy(update=adv_updates)
+
+        telemetry = ExecutionTelemetryRecorder()
+        t_search = _time.perf_counter()
         total, results = service.search(
             location=request.location,
             property_type=request.property_type,
@@ -1063,7 +1146,42 @@ def execute_tool(
             limit=request.limit,
             offset=request.offset,
             alias_property_types=True,
+            furnishing=request.furnishing,
+            min_bathrooms=request.min_bathrooms,
+            min_balconies=request.min_balconies,
+            min_carpet_area_sqft=request.min_carpet_area_sqft,
+            max_carpet_area_sqft=request.max_carpet_area_sqft,
+            min_super_area_sqft=request.min_super_area_sqft,
+            max_super_area_sqft=request.max_super_area_sqft,
+            floor_preference=request.floor_preference,
+            parking_required=request.parking_required,
+            min_parking_count=request.min_parking_count,
+            facing=request.facing,
+            ownership=request.ownership,
+            transaction_type=request.transaction_type,
+            historical_possession_status=request.historical_possession_status,
+            project_name=request.project_name,
+            group_duplicates=bool(request.group_duplicates),
         )
+        telemetry.record(
+            "filtering",
+            "ok",
+            started_at=t_search,
+            verified_requests=0,
+            metadata={"total": total, "grouped": bool(request.group_duplicates)},
+        )
+        t_hyd = _time.perf_counter()
+        enrich_map, group_map = PropertySearchService.hydrate_enrichment_and_groups(
+            session, results
+        )
+        telemetry.record(
+            "duplicate_handling" if request.group_duplicates else "normalization",
+            "ok",
+            started_at=t_hyd,
+            verified_requests=0,
+            metadata={"hydrated": len(results)},
+        )
+        original_returned_count = len(results)
         items = [orm_to_property_item(prop) for prop in results]
         saved_snapshot: Dict[str, Any] = {}
         if conversation_id is not None:
@@ -1072,29 +1190,78 @@ def execute_tool(
                 saved_snapshot = dict(conv_obj.temp_requirements)
         effective_criteria = request.model_dump(
             mode="json",
-            include=set(_SAVED_REQUIREMENT_FIELDS),
+            include=set(_SAVED_REQUIREMENT_FIELDS) | {
+                "furnishing",
+                "min_bathrooms",
+                "min_balconies",
+                "min_carpet_area_sqft",
+                "min_super_area_sqft",
+                "floor_preference",
+                "parking_required",
+                "facing",
+                "transaction_type",
+                "group_duplicates",
+            },
             exclude_none=True,
         )
         has_more = bool(items) and (request.offset + len(items)) < total
+        def _enrich_item_dict(item_obj: Any) -> Dict[str, Any]:
+            base_dict = item_obj.model_dump(mode="json")
+            enr = enrich_map.get(item_obj.property_id)
+            grp = group_map.get(item_obj.property_id)
+            if enr is not None:
+                prov = enr.field_provenance or {}
+                enriched_fields = {
+                    "normalized_title": enr.normalized_title if prov.get("normalized_title") == "VALID" else None,
+                    "locality": enr.locality if prov.get("locality") == "VALID" else None,
+                    "sub_locality": enr.sub_locality if prov.get("sub_locality") == "VALID" else None,
+                    "project_name_normalized": enr.project_name_normalized if prov.get("project_name") == "VALID" else None,
+                    "furnishing": enr.furnishing if prov.get("furnishing") == "VALID" else None,
+                    "bathrooms": enr.bathrooms if prov.get("bathrooms") == "VALID" else None,
+                    "balconies": enr.balconies if prov.get("balconies") == "VALID" else None,
+                    "floor_number": enr.floor_number if prov.get("floor") == "VALID" else None,
+                    "total_floors": enr.total_floors if prov.get("floor") == "VALID" else None,
+                    "carpet_area_sqft": float(enr.carpet_area_sqft) if enr.carpet_area_sqft is not None and prov.get("carpet_area") == "VALID" else None,
+                    "super_area_sqft": float(enr.super_area_sqft) if enr.super_area_sqft is not None and prov.get("super_area") == "VALID" else None,
+                    "parking_count": enr.parking_count if prov.get("parking") == "VALID" else None,
+                    "parking_type": enr.parking_type if prov.get("parking") == "VALID" else None,
+                    "facing": enr.facing if prov.get("facing") == "VALID" else None,
+                    "ownership": enr.ownership if prov.get("ownership") == "VALID" else None,
+                    "transaction_type": enr.transaction_type if prov.get("transaction_type") == "VALID" else None,
+                    "historical_possession_status": enr.historical_possession_status if prov.get("historical_possession_status") == "VALID" else None,
+                    "overlooking": enr.overlooking if prov.get("overlooking") == "VALID" else None,
+                    "historical_rate_per_sqft": float(enr.historical_rate_per_sqft) if enr.historical_rate_per_sqft is not None and prov.get("historical_rate_per_sqft") == "VALID" else None,
+                    "road_or_street": enr.road_or_street if prov.get("road_or_street") == "VALID" else None,
+                    "sector": enr.sector if prov.get("sector") == "VALID" else None,
+                    "phase": enr.phase if prov.get("phase") == "VALID" else None,
+                    "block": enr.block if prov.get("block") == "VALID" else None,
+                    "layout": enr.layout if prov.get("layout") == "VALID" else None,
+                    "pin_code": enr.pin_code if prov.get("pin_code") == "VALID" else None,
+                    "nearby_landmarks": list(enr.nearby_landmarks) if isinstance(enr.nearby_landmarks, list) and prov.get("nearby_landmarks") == "VALID" else None,
+                    "price_conflict_status": enr.price_conflict_status,
+                    "validation_warnings": list(enr.validation_warnings or []) if enr.validation_warnings else None,
+                }
+                for ek, ev in enriched_fields.items():
+                    if ev is not None:
+                        base_dict[ek] = ev
+            if grp is not None:
+                base_dict["duplicate_group"] = grp
+            base_dict["match"] = build_match_summary(
+                item_obj,
+                location=request.location,
+                property_type=request.property_type,
+                configuration=request.configuration,
+                min_budget=request.min_budget,
+                max_budget=request.max_budget,
+                possession_before=request.possession_before,
+                availability=request.availability,
+            )
+            return base_dict
+
         response: Dict[str, Any] = {
             "tool": tool_name,
             "total": total,
-            "items": [
-                {
-                    **item.model_dump(mode="json"),
-                    "match": build_match_summary(
-                        item,
-                        location=request.location,
-                        property_type=request.property_type,
-                        configuration=request.configuration,
-                        min_budget=request.min_budget,
-                        max_budget=request.max_budget,
-                        possession_before=request.possession_before,
-                        availability=request.availability,
-                    ),
-                }
-                for item in items
-            ],
+            "items": [_enrich_item_dict(item) for item in items],
             "applied_defaults": applied_defaults,
             "pagination": {
                 "mode": "demo",
@@ -1104,11 +1271,15 @@ def execute_tool(
                 "sort": request.sort,
                 "total": total,
                 "returned_count": len(items),
+                "original_listing_count": original_returned_count,
+                "grouped_result_count": len(items),
+                "grouped": bool(request.group_duplicates),
                 "returned_property_ids": [item.property_id for item in items],
                 "has_more": has_more,
                 "exploratory": bool(request.exploratory),
                 "saved_requirements_snapshot": saved_snapshot,
             },
+            "_telemetry": telemetry.to_list(),
         }
         if request.availability:
             response["availability_note"] = (
@@ -1129,8 +1300,51 @@ def execute_tool(
     prop = service.get_by_id(request.property_id)
     if prop is None:
         return {"error": "not_found", "tool": tool_name, "property_id": request.property_id}
+    enrich_map, group_map = PropertySearchService.hydrate_enrichment_and_groups(
+        session, [prop]
+    )
     detail = orm_to_property_item(prop, schema_cls=PropertyDetailResponse)
-    return {"tool": tool_name, "property": detail.model_dump(mode="json")}
+    detail_dict = detail.model_dump(mode="json")
+    enr = enrich_map.get(detail.property_id)
+    grp = group_map.get(detail.property_id)
+    if enr is not None:
+        prov = enr.field_provenance or {}
+        enriched_fields = {
+            "normalized_title": enr.normalized_title if prov.get("normalized_title") == "VALID" else None,
+            "locality": enr.locality if prov.get("locality") == "VALID" else None,
+            "sub_locality": enr.sub_locality if prov.get("sub_locality") == "VALID" else None,
+            "project_name_normalized": enr.project_name_normalized if prov.get("project_name") == "VALID" else None,
+            "furnishing": enr.furnishing if prov.get("furnishing") == "VALID" else None,
+            "bathrooms": enr.bathrooms if prov.get("bathrooms") == "VALID" else None,
+            "balconies": enr.balconies if prov.get("balconies") == "VALID" else None,
+            "floor_number": enr.floor_number if prov.get("floor") == "VALID" else None,
+            "total_floors": enr.total_floors if prov.get("floor") == "VALID" else None,
+            "carpet_area_sqft": float(enr.carpet_area_sqft) if enr.carpet_area_sqft is not None and prov.get("carpet_area") == "VALID" else None,
+            "super_area_sqft": float(enr.super_area_sqft) if enr.super_area_sqft is not None and prov.get("super_area") == "VALID" else None,
+            "parking_count": enr.parking_count if prov.get("parking") == "VALID" else None,
+            "parking_type": enr.parking_type if prov.get("parking") == "VALID" else None,
+            "facing": enr.facing if prov.get("facing") == "VALID" else None,
+            "ownership": enr.ownership if prov.get("ownership") == "VALID" else None,
+            "transaction_type": enr.transaction_type if prov.get("transaction_type") == "VALID" else None,
+            "historical_possession_status": enr.historical_possession_status if prov.get("historical_possession_status") == "VALID" else None,
+            "overlooking": enr.overlooking if prov.get("overlooking") == "VALID" else None,
+            "historical_rate_per_sqft": float(enr.historical_rate_per_sqft) if enr.historical_rate_per_sqft is not None and prov.get("historical_rate_per_sqft") == "VALID" else None,
+            "road_or_street": enr.road_or_street if prov.get("road_or_street") == "VALID" else None,
+            "sector": enr.sector if prov.get("sector") == "VALID" else None,
+            "phase": enr.phase if prov.get("phase") == "VALID" else None,
+            "block": enr.block if prov.get("block") == "VALID" else None,
+            "layout": enr.layout if prov.get("layout") == "VALID" else None,
+            "pin_code": enr.pin_code if prov.get("pin_code") == "VALID" else None,
+            "nearby_landmarks": list(enr.nearby_landmarks) if isinstance(enr.nearby_landmarks, list) and prov.get("nearby_landmarks") == "VALID" else None,
+            "price_conflict_status": enr.price_conflict_status,
+            "validation_warnings": list(enr.validation_warnings or []) if enr.validation_warnings else None,
+        }
+        for ek, ev in enriched_fields.items():
+            if ev is not None:
+                detail_dict[ek] = ev
+    if grp is not None:
+        detail_dict["duplicate_group"] = grp
+    return {"tool": tool_name, "property": detail_dict}
 
 
 # ---------------------------------------------------------------
@@ -2294,7 +2508,7 @@ def format_multi_outcome(
             break
         idx += 1
 
-    from backend.services.inventory.service import _jsonable
+    from backend.services.inventory.service import _apply_checks, _jsonable
 
     items: list[Dict[str, Any]] = []
     evidence: list[Dict[str, Any]] = []
@@ -2547,7 +2761,7 @@ def continue_from_live_cache(
     )
     from backend.services.inventory.provider_registry import PROVIDER_SPECS, enabled_keys
     from backend.services.inventory.result_cache import cache_key
-    from backend.services.inventory.service import _jsonable
+    from backend.services.inventory.service import _apply_checks, _jsonable
     from backend.services.inventory.sql_ledger import SqlCreditLedger
 
     if config.LIVE_CREDITS_PER_CONVERSATION == 0:
@@ -2601,6 +2815,13 @@ def continue_from_live_cache(
             }
         )
 
+    if not all_cached_listings:
+        return None
+
+    hard_crit = SearchCriteria(**{k: v for k, v in criteria.items() if k != "page"})
+    all_cached_listings = [
+        l for l in all_cached_listings if _apply_checks(l, hard_crit)[0] is not None
+    ]
     if not all_cached_listings:
         return None
 

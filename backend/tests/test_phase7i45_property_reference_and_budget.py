@@ -201,10 +201,11 @@ def test_reported_eight_turn_conversation_and_fallback_confirmation(env_client):
     assert 4522 not in pids
     assert {15857, 18189}.issubset(pids)
 
-    # T5: Furnishing filter unsupported returns natural explanation
+    # T5: Furnishing filter persists furnishing requirement without legacy refusal
     r5 = client.post("/api/agent/turn", json={"session_id": sid, "message": "Could you show me furnished apartments only?"})
     assert r5.status_code == 200
-    assert "Furnishing details aren't consistently available" in r5.json()["reply"]
+    assert r5.json()["requirements"]["furnishing"] == "furnished"
+    assert "Furnishing details aren't consistently available" not in r5.json()["reply"]
 
     # T6: 2nd property details (18189)
     r6 = client.post("/api/agent/turn", json={"session_id": sid, "message": "Tell me about the 2nd property, detailing."})

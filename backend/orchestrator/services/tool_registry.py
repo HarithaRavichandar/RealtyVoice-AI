@@ -21,6 +21,8 @@ from ..tools.schemas import (
     RecordConsentRequest,
     NearbyAmenitiesRequest,
     RecommendPropertiesRequest,
+    CalculateRouteRequest,
+    EvaluateCommuteRequest,
 )
 
 # ---------------------------------------------------------------------------
@@ -87,6 +89,16 @@ TOOL_REGISTRY: Dict[str, ToolInfo] = {
     "recommend_properties": ToolInfo(
         name="recommend_properties",
         input_schema=RecommendPropertiesRequest,
+        implementation=None,
+    ),
+    "calculate_route": ToolInfo(
+        name="calculate_route",
+        input_schema=CalculateRouteRequest,
+        implementation=None,
+    ),
+    "evaluate_commute": ToolInfo(
+        name="evaluate_commute",
+        input_schema=EvaluateCommuteRequest,
         implementation=None,
     ),
 }

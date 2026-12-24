@@ -2956,3 +2956,53 @@ body.app-body {
         gap: 6px;
     }
 }
+
+/* Batch 1: Property Gallery */
+.property-gallery { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.75rem; }
+.property-gallery-controls { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
+.gallery-counter { font-size: 0.85rem; color: var(--text-muted, #5c6770); }
+.gallery-full-link { font-size: 0.85rem; text-decoration: underline; }
+
+/* Batch 2: Interactive Maps View */
+.maps-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    align-items: center;
+    margin-bottom: 0.75rem;
+}
+.maps-origin-input {
+    flex: 1 1 220px;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border-color, #d0d7de);
+    border-radius: 8px;
+    font-size: 0.9rem;
+}
+.maps-mode-select {
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--border-color, #d0d7de);
+    border-radius: 8px;
+    font-size: 0.9rem;
+}
+.property-map-canvas {
+    width: 100%;
+    height: 440px;
+    border-radius: 12px;
+    border: 1px solid var(--border-color, #d0d7de);
+    background: #f3f6f8;
+}
+.map-status-banner {
+    padding: 0.55rem 0.85rem;
+    border-radius: 8px;
+    background: #f0f6ff;
+    color: #1b4b8a;
+    margin-bottom: 0.65rem;
+    font-size: 0.9rem;
+}
+.map-route-summary {
+    margin-top: 0.75rem;
+    padding: 0.85rem 1rem;
+    border-radius: 10px;
+    border: 1px solid var(--border-color, #d0d7de);
+    background: #ffffff;
+}

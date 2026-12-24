@@ -37,6 +37,7 @@ class ToolCall:
     id: str
     function_name: str
     arguments: dict[str, Any]
+    thought_signature: Optional[bytes] = None
 
 
 @dataclass(frozen=True)

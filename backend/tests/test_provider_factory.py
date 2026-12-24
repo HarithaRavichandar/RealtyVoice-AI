@@ -10,6 +10,10 @@ from backend.orchestrator.providers.factory import (
 
 def test_create_groq_provider(monkeypatch):
     monkeypatch.setattr(
+        "backend.config.LLM_PRIMARY_PROVIDER",
+        "groq",
+    )
+    monkeypatch.setattr(
         "backend.orchestrator.providers.factory.LLM_PROVIDER",
         "groq",
     )

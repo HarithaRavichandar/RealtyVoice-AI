@@ -65,6 +65,13 @@ class SearchCriteria:
     possession_before: Optional[date] = None
     # 1 = the first page. 2 is used only for a customer-requested "show more".
     page: int = 1
+    furnishing: Optional[str] = None
+    min_bathrooms: Optional[int] = None
+    min_carpet_area_sqft: Optional[float] = None
+    floor_preference: Optional[str] = None
+    parking_required: Optional[bool] = None
+    facing: Optional[str] = None
+    transaction_type: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -150,6 +157,15 @@ class NormalizedProperty:
     # Filled by the search service: criterion -> "match" | "unknown" |
     # "not_requested". Mismatches never reach this point.
     checks: Mapping[str, str] = field(default_factory=dict)
+
+    # Batch 1 unified media, description, price basis, provenance, and grouping
+    thumbnail_url: Optional[str] = None
+    gallery_urls: Tuple[str, ...] = ()
+    description: Optional[str] = None
+    price_basis: Optional[str] = None
+    field_provenance: Mapping[str, str] = field(default_factory=dict)
+    validation_warnings: Tuple[str, ...] = ()
+    duplicate_group: Optional[Mapping[str, Any]] = None
 
 
 # Keys of ``ProviderResult.excluded``.

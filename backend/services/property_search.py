@@ -19,14 +19,20 @@ from sqlalchemy import (
     false,
     func,
     and_,
+    inspect,
     or_,
     case,
     select,
     text,
 )
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from ..models.property import Property
+from ..models.property_enrichment import PropertyEnrichment
+from ..models.property_group import PropertyGroup, PropertyGroupMember
+from .property_enrichment import EXTRACTION_VERSION, PROVENANCE_VALID
+from .property_grouping import DETECTION_VERSION, LAYER_RECORD_EQUIVALENCE
 from .location_normalizer import location_variants, resolve_locations, squash
 from ..database import SessionLocal
 
@@ -99,6 +105,23 @@ class PropertySearchService:
         limit: int = 20,
         offset: int = 0,
         alias_property_types: bool = False,
+        enrichment_version: str = EXTRACTION_VERSION,
+        furnishing: Optional[str] = None,
+        min_bathrooms: Optional[int] = None,
+        min_balconies: Optional[int] = None,
+        min_carpet_area_sqft: Optional[Decimal] = None,
+        max_carpet_area_sqft: Optional[Decimal] = None,
+        min_super_area_sqft: Optional[Decimal] = None,
+        max_super_area_sqft: Optional[Decimal] = None,
+        floor_preference: Optional[str] = None,
+        parking_required: Optional[bool] = None,
+        min_parking_count: Optional[int] = None,
+        facing: Optional[str] = None,
+        ownership: Optional[str] = None,
+        transaction_type: Optional[str] = None,
+        historical_possession_status: Optional[str] = None,
+        project_name: Optional[str] = None,
+        group_duplicates: bool = False,
     ) -> Tuple[int, List[Property]]:
         """Perform a property search.
 
@@ -122,7 +145,36 @@ class PropertySearchService:
 
         session = self.session_factory()
         try:
+            enrichment_filters = self._build_enrichment_filters(
+                furnishing=furnishing,
+                min_bathrooms=min_bathrooms,
+                min_balconies=min_balconies,
+                min_carpet_area_sqft=min_carpet_area_sqft,
+                max_carpet_area_sqft=max_carpet_area_sqft,
+                min_super_area_sqft=min_super_area_sqft,
+                max_super_area_sqft=max_super_area_sqft,
+                floor_preference=floor_preference,
+                parking_required=parking_required,
+                min_parking_count=min_parking_count,
+                facing=facing,
+                ownership=ownership,
+                transaction_type=transaction_type,
+                historical_possession_status=historical_possession_status,
+                project_name=project_name,
+            )
+
             stmt = select(Property)
+            if enrichment_filters:
+                conn = session.connection()
+                if "property_enrichments" not in inspect(conn).get_table_names():
+                    return 0, []
+                stmt = stmt.join(
+                    PropertyEnrichment,
+                    and_(
+                        PropertyEnrichment.property_id == Property.property_id,
+                        PropertyEnrichment.extraction_version == enrichment_version,
+                    ),
+                )
             filters = []
 
             # ----- location -----
@@ -232,6 +284,8 @@ class PropertySearchService:
 
             if filters:
                 stmt = stmt.where(and_(*filters))
+            if enrichment_filters:
+                stmt = stmt.where(and_(*enrichment_filters))
 
             # ----- sorting -----
             if sort == "price_desc":
@@ -247,6 +301,10 @@ class PropertySearchService:
                     p for p in candidates
                     if self._has_confirmed_locality(p.description, desc_locality_target)
                 ]
+                if group_duplicates:
+                    confirmed = self._collapse_observable_duplicates(
+                        session, confirmed, enrichment_version=enrichment_version
+                    )
                 return len(confirmed), confirmed[offset : offset + limit]
 
             # Check if descriptions exist when combining structured + description matches
@@ -291,6 +349,14 @@ class PropertySearchService:
                         fb_stmt = fb_stmt.where(Property.availability_status.isnot(None), Property.availability_status.ilike(availability))
                     if filters:
                         fb_stmt = fb_stmt.where(and_(*filters))
+                    if enrichment_filters:
+                        fb_stmt = fb_stmt.join(
+                            PropertyEnrichment,
+                            and_(
+                                PropertyEnrichment.property_id == Property.property_id,
+                                PropertyEnrichment.extraction_version == enrichment_version,
+                            ),
+                        ).where(and_(*enrichment_filters))
                     fb_stmt = fb_stmt.order_by(order_expr.nullslast(), Property.property_id)
                     desc_candidates = [
                         p for p in session.execute(fb_stmt).scalars().all()
@@ -318,7 +384,18 @@ class PropertySearchService:
                     return (val is None, -val if val is not None else Decimal(0), prop.property_id)
 
                 combined.sort(key=_sort_key)
+                if group_duplicates:
+                    combined = self._collapse_observable_duplicates(
+                        session, combined, enrichment_version=enrichment_version
+                    )
                 return len(combined), combined[offset : offset + limit]
+
+            if group_duplicates:
+                all_rows = session.execute(stmt).scalars().all()
+                grouped_rows = self._collapse_observable_duplicates(
+                    session, all_rows, enrichment_version=enrichment_version
+                )
+                return len(grouped_rows), grouped_rows[offset : offset + limit]
 
             # ----- total count before pagination -----
             count_stmt = select(func.count()).select_from(stmt.subquery())
@@ -332,6 +409,205 @@ class PropertySearchService:
         finally:
             if self.close_session:
                 session.close()
+
+    @staticmethod
+    def _build_enrichment_filters(
+        *,
+        furnishing: Optional[str] = None,
+        min_bathrooms: Optional[int] = None,
+        min_balconies: Optional[int] = None,
+        min_carpet_area_sqft: Optional[Decimal] = None,
+        max_carpet_area_sqft: Optional[Decimal] = None,
+        min_super_area_sqft: Optional[Decimal] = None,
+        max_super_area_sqft: Optional[Decimal] = None,
+        floor_preference: Optional[str] = None,
+        parking_required: Optional[bool] = None,
+        min_parking_count: Optional[int] = None,
+        facing: Optional[str] = None,
+        ownership: Optional[str] = None,
+        transaction_type: Optional[str] = None,
+        historical_possession_status: Optional[str] = None,
+        project_name: Optional[str] = None,
+    ) -> List[Any]:
+        """Build conservative SQL filters against active PropertyEnrichment columns."""
+        clauses: List[Any] = []
+        if furnishing:
+            norm_f = furnishing.strip().lower().replace("-", "_").replace(" ", "_")
+            if norm_f in {"furnished_or_semi", "semi_or_furnished"}:
+                clauses.append(PropertyEnrichment.furnishing.in_(("fully_furnished", "furnished", "semi_furnished")))
+            elif norm_f == "furnished":
+                clauses.append(PropertyEnrichment.furnishing.in_(("fully_furnished", "furnished")))
+            else:
+                clauses.append(PropertyEnrichment.furnishing == norm_f)
+
+        if min_bathrooms is not None:
+            clauses.append(PropertyEnrichment.bathrooms.isnot(None))
+            clauses.append(PropertyEnrichment.bathrooms >= int(min_bathrooms))
+
+        if min_balconies is not None:
+            clauses.append(PropertyEnrichment.balconies.isnot(None))
+            clauses.append(PropertyEnrichment.balconies >= int(min_balconies))
+
+        if min_carpet_area_sqft is not None:
+            clauses.append(PropertyEnrichment.carpet_area_sqft.isnot(None))
+            clauses.append(PropertyEnrichment.carpet_area_sqft >= min_carpet_area_sqft)
+        if max_carpet_area_sqft is not None:
+            clauses.append(PropertyEnrichment.carpet_area_sqft.isnot(None))
+            clauses.append(PropertyEnrichment.carpet_area_sqft <= max_carpet_area_sqft)
+
+        if min_super_area_sqft is not None:
+            clauses.append(PropertyEnrichment.super_area_sqft.isnot(None))
+            clauses.append(PropertyEnrichment.super_area_sqft >= min_super_area_sqft)
+        if max_super_area_sqft is not None:
+            clauses.append(PropertyEnrichment.super_area_sqft.isnot(None))
+            clauses.append(PropertyEnrichment.super_area_sqft <= max_super_area_sqft)
+
+        if floor_preference:
+            fp = floor_preference.strip().lower()
+            if fp == "ground":
+                clauses.append(PropertyEnrichment.floor_category == "ground")
+            elif fp == "lower":
+                clauses.append(
+                    or_(
+                        PropertyEnrichment.floor_category == "ground",
+                        and_(
+                            PropertyEnrichment.floor_number.isnot(None),
+                            PropertyEnrichment.floor_number >= 0,
+                            PropertyEnrichment.floor_number <= 3,
+                        ),
+                    )
+                )
+            elif fp == "middle":
+                clauses.append(
+                    and_(
+                        PropertyEnrichment.floor_number.isnot(None),
+                        PropertyEnrichment.floor_number >= 4,
+                        PropertyEnrichment.floor_number <= 8,
+                    )
+                )
+            elif fp in {"higher", "high", "upper"}:
+                clauses.append(
+                    and_(
+                        PropertyEnrichment.floor_number.isnot(None),
+                        PropertyEnrichment.floor_number >= 5,
+                    )
+                )
+
+        if parking_required is True:
+            clauses.append(PropertyEnrichment.parking_type.isnot(None))
+            clauses.append(PropertyEnrichment.parking_type != "none")
+        elif parking_required is False:
+            clauses.append(PropertyEnrichment.parking_type == "none")
+
+        if min_parking_count is not None:
+            clauses.append(PropertyEnrichment.parking_count.isnot(None))
+            clauses.append(PropertyEnrichment.parking_count >= int(min_parking_count))
+
+        if facing:
+            norm_face = facing.strip().lower().replace("-", "_").replace(" ", "_")
+            clauses.append(PropertyEnrichment.facing == norm_face)
+
+        if ownership:
+            norm_own = ownership.strip().lower().replace("-", "_").replace(" ", "_")
+            clauses.append(PropertyEnrichment.ownership == norm_own)
+
+        if transaction_type:
+            norm_tx = transaction_type.strip().lower().replace("-", "_").replace(" ", "_")
+            clauses.append(PropertyEnrichment.transaction_type == norm_tx)
+
+        if historical_possession_status:
+            norm_pos = historical_possession_status.strip().lower().replace("-", "_").replace(" ", "_")
+            clauses.append(PropertyEnrichment.historical_possession_status == norm_pos)
+
+        if project_name:
+            clauses.append(PropertyEnrichment.project_name_normalized.isnot(None))
+            clauses.append(PropertyEnrichment.project_name_normalized.ilike(f"%{project_name.strip()}%"))
+
+        return clauses
+
+    @staticmethod
+    def _collapse_observable_duplicates(
+        session: Session,
+        properties: List[Property],
+        *,
+        enrichment_version: str = EXTRACTION_VERSION,
+        detection_version: str = DETECTION_VERSION,
+    ) -> List[Property]:
+        """Collapse observable_equivalence groups pre-pagination, keeping variants separate."""
+        if not properties:
+            return []
+        _, group_map = PropertySearchService.hydrate_enrichment_and_groups(
+            session,
+            properties,
+            enrichment_version=enrichment_version,
+            detection_version=detection_version,
+        )
+        if not group_map:
+            return properties
+        kept: List[Property] = []
+        seen_eq_groups: set[int] = set()
+        for prop in properties:
+            g_info = group_map.get(prop.property_id)
+            if g_info and g_info.get("classification") == "observable_equivalence":
+                gid = g_info["group_id"]
+                if gid in seen_eq_groups:
+                    continue
+                seen_eq_groups.add(gid)
+            kept.append(prop)
+        return kept
+
+    @staticmethod
+    def hydrate_enrichment_and_groups(
+        session: Session,
+        properties: List[Property],
+        *,
+        enrichment_version: str = EXTRACTION_VERSION,
+        detection_version: str = DETECTION_VERSION,
+    ) -> Tuple[dict[int, PropertyEnrichment], dict[int, dict[str, Any]]]:
+        """Batch-load active PropertyEnrichment and observable-equivalence group metadata."""
+        if not properties:
+            return {}, {}
+        prop_ids = [p.property_id for p in properties]
+        conn = session.connection()
+        tables = set(inspect(conn).get_table_names())
+
+        enrich_map: dict[int, PropertyEnrichment] = {}
+        if "property_enrichments" in tables:
+            try:
+                e_rows = session.scalars(
+                    select(PropertyEnrichment).where(
+                        PropertyEnrichment.property_id.in_(prop_ids),
+                        PropertyEnrichment.extraction_version == enrichment_version,
+                    )
+                ).all()
+                enrich_map = {e.property_id: e for e in e_rows}
+            except OperationalError:
+                enrich_map = {}
+
+        group_map: dict[int, dict[str, Any]] = {}
+        if "property_groups" in tables and "property_group_members" in tables:
+            try:
+                rows = session.execute(
+                    select(PropertyGroupMember, PropertyGroup)
+                    .join(PropertyGroup, PropertyGroup.group_id == PropertyGroupMember.group_id)
+                    .where(
+                        PropertyGroupMember.property_id.in_(prop_ids),
+                        PropertyGroup.group_layer == LAYER_RECORD_EQUIVALENCE,
+                        PropertyGroup.detection_version == detection_version,
+                        PropertyGroup.enrichment_version == enrichment_version,
+                    )
+                ).all()
+                for member, grp in rows:
+                    group_map[member.property_id] = {
+                        "group_id": grp.group_id,
+                        "classification": grp.classification,
+                        "representative_property_id": grp.representative_property_id,
+                        "is_representative": member.is_representative,
+                        "member_count": grp.member_count,
+                    }
+            except OperationalError:
+                group_map = {}
+        return enrich_map, group_map
 
     @staticmethod
     def _has_confirmed_locality(description: Optional[str], locality: str) -> bool:

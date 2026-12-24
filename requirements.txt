@@ -7,3 +7,4 @@ httpx
 pytest
 pytest-asyncio>=1.5,<2
 python-multipart>=0.0.9
+google-genai>=1.0.0

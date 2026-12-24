@@ -408,7 +408,7 @@ def test_scenarios_e_h_duplicates_and_provider_exhaustion_failure(monkeypatch, c
 
 def test_scenarios_f_g_i_j_l_requirements_exploratory_memory_restart_and_isolation(monkeypatch, chat):  # noqa: F811
     seen: List[Dict[str, Any]] = []
-    _enable_all_five(monkeypatch, _multi_listing_handler(seen, per_provider_count=2), credits_limit=25)
+    _enable_all_five(monkeypatch, _multi_listing_handler(seen, per_provider_count=3), credits_limit=25)
     sid = chat.new_session()
 
     # Scenario G: Permanent 2 BHK -> Exploratory 3 BHK -> Show me more continues 3 BHK without mutating 2 BHK!
@@ -585,3 +585,20 @@ def test_scenario_j_legacy_record_recovery_and_missing():
         st2 = reconstruct_live_pagination_state(db, c2.conversation_id)
         assert st2 is not None and st2.get("legacy_missing") is True
 
+
+def test_continue_from_live_cache_excludes_wrong_bhk_listings(monkeypatch, chat):  # noqa: F811
+    seen: List[Dict[str, Any]] = []
+    _enable_all_five(monkeypatch, _multi_listing_handler(seen, per_provider_count=2), credits_limit=25)
+    sid = chat.new_session()
+
+    # Search 3 BHK: NB mock returns "type": "2 BHK" for the same (bangalore, Whitefield, buy) cache entry.
+    r1 = _start_five_provider_search(chat, sid, config_str="3 BHK")
+    assert len(r1["live_listings"]) == 5
+    before_more = len(seen)
+
+    # Cached continuation must re-apply hard criteria and exclude NB's 2 BHK listings.
+    r_more = chat.turn(sid, "Show me more options.")
+    assert len(seen) == before_more
+    returned_ids = [item["listing_id"] for item in r_more["live_listings"]]
+    assert returned_ids == ["SY-p1-2"]
+    assert all(not lid.startswith("NB-") for lid in returned_ids)

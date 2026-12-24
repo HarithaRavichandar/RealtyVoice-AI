@@ -92,6 +92,102 @@ def check_budget(
     return MATCH
 
 
+_LOCALITY_ALIAS_CANON = {
+    "bengaluru": "bangalore",
+    "kr puram": "krishnarajapuram",
+    "k r puram": "krishnarajapuram",
+    "yeshwantpur": "yeshwanthpur",
+    "bombay": "mumbai",
+    "gurgaon": "gurugram",
+    "j p nagar": "jp nagar",
+}
+
+
+def _canon_place(text: Optional[str]) -> str:
+    if not text:
+        return ""
+    norm = re.sub(r"[^a-z0-9\s]", " ", text.strip().lower())
+    norm = re.sub(r"\s+", " ", norm).strip()
+    return _LOCALITY_ALIAS_CANON.get(norm, norm)
+
+
+def _title_conflicts_with_locality(
+    title: str,
+    locality: Optional[str],
+    *,
+    project_name: Optional[str] = None,
+    city: Optional[str] = None,
+) -> bool:
+    """Return True if *title* names a different trailing locality than *locality*."""
+    if not title or not locality:
+        return False
+    m = re.search(r"\bin\s+(?!.*\bin\b)([A-Za-z][A-Za-z0-9\s-]{2,40})$", title.strip(), re.IGNORECASE)
+    if not m:
+        return False
+    title_loc = _canon_place(m.group(1))
+    norm_loc = _canon_place(locality)
+    if not title_loc or not norm_loc:
+        return False
+    if title_loc in norm_loc or norm_loc in title_loc:
+        return False
+    if project_name:
+        norm_proj = _canon_place(project_name)
+        if norm_proj and (title_loc in norm_proj or norm_proj in title_loc):
+            return False
+    if city:
+        norm_city = _canon_place(city)
+        if norm_city and (title_loc in norm_city or norm_city in title_loc):
+            return False
+    return True
+
+
+def _title_bhk_check(listing: NormalizedProperty, wanted: Optional[int], wanted_min: Optional[int]) -> str:
+    """Conservative title-based BHK fallback when structured bedroom fields are absent."""
+    title = listing.title or ""
+    if not title or _title_conflicts_with_locality(
+        title,
+        listing.locality,
+        project_name=getattr(listing, "society", None) or getattr(listing, "project_name", None),
+        city=getattr(listing, "city", None),
+    ):
+        return UNKNOWN
+
+    # Ambiguous multi-configuration titles (e.g., "2 & 3 BHK", "2/3 BHK", "2, 3 BHK")
+    if re.search(r"\b\d+(?:\s*[,/&]\s*\d+|\s+and\s+\d+)+\s*bhk\b", title, re.IGNORECASE):
+        return UNKNOWN
+
+    # Handle explicit "N+ BHK" in title (e.g., "4+ BHK")
+    plus_matches = re.findall(r"\b(\d+)\s*\+\s*bhk\b", title, re.IGNORECASE)
+    if plus_matches:
+        vals = {int(v) for v in plus_matches}
+        if len(vals) == 1:
+            t_min = next(iter(vals))
+            if wanted is not None:
+                return MISMATCH if wanted < t_min else UNKNOWN
+            if wanted_min is not None:
+                return MATCH if t_min >= wanted_min else MISMATCH
+        return UNKNOWN
+
+    matches = re.findall(r"\b(\d+)\s*bhk\b", title, re.IGNORECASE)
+    if not matches:
+        return UNKNOWN
+    distinct = {int(v) for v in matches}
+    if len(distinct) > 1:
+        # Multi-configuration project/unit title (e.g. "2 & 3 BHK")
+        if wanted is not None:
+            return MATCH if wanted in distinct else MISMATCH
+        if wanted_min is not None:
+            return MATCH if any(v >= wanted_min for v in distinct) else MISMATCH
+        return UNKNOWN
+
+    t_bhk = next(iter(distinct))
+    if wanted is not None:
+        return MATCH if t_bhk == wanted else MISMATCH
+    if wanted_min is not None:
+        return MATCH if t_bhk >= wanted_min else MISMATCH
+    return UNKNOWN
+
+
 def check_bedrooms(listing: NormalizedProperty, configuration: Optional[str]) -> str:
     if not configuration:
         return NOT_REQUESTED
@@ -105,7 +201,7 @@ def check_bedrooms(listing: NormalizedProperty, configuration: Optional[str]) ->
             return MATCH if listing.bedrooms == wanted else MISMATCH
         if listing.bedrooms_min is not None:
             return MISMATCH if wanted < listing.bedrooms_min else UNKNOWN
-        return UNKNOWN
+        return _title_bhk_check(listing, wanted, None)
 
     # If bedrooms is unknown but bedrooms_min is available (e.g., "4+ BHK")
     if wanted_min is not None:
@@ -115,19 +211,8 @@ def check_bedrooms(listing: NormalizedProperty, configuration: Optional[str]) ->
         elif listing.bedrooms_min is not None:
             # Also has a minimum (e.g., another "4+ BHK" listing)
             return MATCH if listing.bedrooms_min >= wanted_min else MISMATCH
-        else:
-            # No bedroom info at all
-            return UNKNOWN
+        return _title_bhk_check(listing, None, wanted_min)
 
-    # If both values are unknown, preserve existing UNKNOWN behavior
-    if listing.bedrooms is None and listing.bedrooms_min is None:
-        return UNKNOWN
-
-    # Has bedrooms_min but not wanted_min (shouldn't happen, but handle gracefully)
-    if listing.bedrooms_min is not None:
-        return UNKNOWN
-
-    # Has exact bedrooms but no wanted/min
     return UNKNOWN
 
 

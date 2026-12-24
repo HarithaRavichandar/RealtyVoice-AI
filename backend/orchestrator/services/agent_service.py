@@ -51,6 +51,12 @@ from ..providers.factory import create_llm_provider
 from ..providers.groq_provider import GroqPayloadTooLargeError, GroqProviderError
 from ..schemas import CustomerRequirements
 from .context_builder import build_context
+from .discovery_filters import (
+    detect_ambiguous_area_request,
+    extract_advanced_filter_updates,
+    resolve_conversation_property_reference,
+    resolve_source_navigation_request,
+)
 from .live_pagination import (
     build_live_pagination_metadata,
     identities_as_tuples,
@@ -111,7 +117,8 @@ RULES:
 
 DEMO DATASET & MATCHING:
 - search_properties, recommend_properties, and get_property_details return demonstration/historical dataset records (never live-verified). Live listings are disabled in demo mode; if asked for current live listings, say live search is unavailable.
-- For ordinary property searches in demo mode, call search_properties directly (and update_customer_requirements if new preferences were stated).
+- For ordinary property searches or filter refinements in demo mode (including furnishing, min_bathrooms, min_balconies, min_carpet_area_sqft, min_super_area_sqft, floor_preference, parking_required, facing, transaction_type, or budget changes), call search_properties directly with the updated filters (and update_customer_requirements if new core preferences were stated). Enrichment-backed filtering IS supported in demo mode.
+- If a customer states an ambiguous or exact area (e.g. "carpet area of 900" without "minimum" or "at least"), clarify that minimum-area filtering is supported and ask whether they mean at least that area or an exact area.
 - Provenance: is_synthetic=true => "Synthetic Demo Record"; is_synthetic=false with source_name => dataset record (not live-verified); missing => unknown. Keep price_note qualifications. Never claim static availability_status confirms live availability or that a property is currently listed.
 - availability accepts only "Ready to Move" or "Under Construction"; mention availability_note if present.
 - Locations: spelling/city aliases match automatically. On empty results with location_suggestions, follow parent_city/similar_name guidance; otherwise say no records exist.
@@ -275,13 +282,23 @@ def _clip_text(value: Any, limit: int) -> Optional[str]:
 
 def _descriptive_demo_label(item: dict[str, Any]) -> str:
     """Build a factual label when project_name is absent without inventing names."""
-    project_name = _clip_text(item.get("project_name"), 100)
+    project_name = _clip_text(item.get("project_name_normalized") or item.get("project_name"), 100)
+    pid = item.get("property_id")
     if project_name:
-        return project_name
+        return f"{project_name} (#{pid})" if pid is not None else project_name
     cfg = _clip_text(item.get("configuration"), 30) or ""
     ptype = _clip_text(item.get("property_type"), 40) or "Residential listing"
-    loc = _clip_text(item.get("location"), 50) or ""
-    pid = item.get("property_id")
+    if ptype.lower() == "flat":
+        ptype = "Apartment"
+    loc_parts = [
+        p
+        for p in (
+            _clip_text(item.get("sub_locality"), 40),
+            _clip_text(item.get("locality"), 40),
+        )
+        if p
+    ]
+    loc = ", ".join(dict.fromkeys(loc_parts)) if loc_parts else (_clip_text(item.get("location"), 50) or "")
     base = " ".join(p for p in (cfg, ptype) if p).strip()
     if loc:
         base = f"{base} in {loc}"
@@ -299,11 +316,31 @@ def _compact_demo_item(item: dict[str, Any], *, text_limit: int = 80) -> dict[st
         "is_synthetic",
         "source_name",
         "match_score",
+        "bathrooms",
+        "balconies",
+        "floor_number",
+        "total_floors",
+        "carpet_area_sqft",
+        "super_area_sqft",
+        "parking_count",
+        "price_conflict_status",
     ):
         val = item.get(key)
         if val is not None:
             compact[key] = val
-    for key in ("project_name", "location", "price_note", "availability_note"):
+    for key in (
+        "project_name",
+        "project_name_normalized",
+        "locality",
+        "sub_locality",
+        "location",
+        "furnishing",
+        "facing",
+        "ownership",
+        "transaction_type",
+        "price_note",
+        "availability_note",
+    ):
         clipped = _clip_text(item.get(key), text_limit)
         if clipped is not None:
             compact[key] = clipped
@@ -497,9 +534,33 @@ def _get_current_requirements(
     if conversation is None:
         raise ValueError("Conversation not found")
 
-    return CustomerRequirements.model_validate(
-        strip_internal_requirement_keys(conversation.temp_requirements)
-    )
+    raw_reqs = conversation.temp_requirements or {}
+    clean = strip_internal_requirement_keys(raw_reqs)
+    adv = raw_reqs.get("advanced_filters") if isinstance(raw_reqs, dict) else None
+    clean.pop("advanced_filters", None)
+    if isinstance(adv, dict):
+        area_parts = []
+        for ak in (
+            "furnishing",
+            "min_bathrooms",
+            "min_balconies",
+            "min_carpet_area_sqft",
+            "min_super_area_sqft",
+            "floor_preference",
+            "parking_required",
+            "facing",
+            "transaction_type",
+        ):
+            if adv.get(ak) is not None and ak not in clean:
+                clean[ak] = adv[ak]
+        if adv.get("min_carpet_area_sqft") is not None:
+            area_parts.append(f"Min {adv['min_carpet_area_sqft']} sq ft carpet")
+        if adv.get("min_super_area_sqft") is not None:
+            area_parts.append(f"Min {adv['min_super_area_sqft']} sq ft super")
+        if area_parts and "area" not in clean:
+            clean["area"] = ", ".join(area_parts)
+
+    return CustomerRequirements.model_validate(clean)
 
 
 def _build_provider_messages(
@@ -1173,10 +1234,25 @@ def _render_individual_property_details(
     price_line, price_spoken_clause = _format_property_price_display_and_spoken(prop, prov)
 
     loc = _clip_text(prop.get("location"), 80) or "Not recorded in the structured property data."
+    sub_loc = _clip_text(prop.get("sub_locality"), 80)
+    locality = _clip_text(prop.get("locality"), 80)
+    locality_display = ", ".join(dict.fromkeys(p for p in (sub_loc, locality) if p))
     cfg = _clip_text(prop.get("configuration"), 40)
     ptype = _clip_text(prop.get("property_type"), 40)
     type_line = " ".join(p for p in (cfg, ptype) if p) or "Not specified in the available record."
-    project_name = _clip_text(prop.get("project_name"), 100) or "Not recorded in the structured property data."
+    raw_proj = _clip_text(prop.get("project_name_normalized") or prop.get("project_name"), 100)
+    project_line = (
+        f"- Project / society: {raw_proj}"
+        if raw_proj
+        else "- Structured project name: Not recorded in the structured property data."
+    )
+
+    furn_raw = prop.get("furnishing")
+    furn_display = (
+        str(furn_raw).replace("_", "-").title()
+        if furn_raw
+        else "Not specified in the structured property data."
+    )
 
     amenities_raw = prop.get("amenities")
     has_amenities = isinstance(amenities_raw, list) and any(str(a).strip() for a in amenities_raw)
@@ -1185,7 +1261,7 @@ def _render_individual_property_details(
     else:
         amenities_text = "Not recorded in the structured property data."
 
-    nearby_raw = prop.get("nearby_locations")
+    nearby_raw = prop.get("nearby_locations") or prop.get("nearby_landmarks")
     if isinstance(nearby_raw, list) and any(str(n).strip() for n in nearby_raw):
         nearby_text = ", ".join(str(n).strip() for n in nearby_raw[:10] if str(n).strip())
     else:
@@ -1204,15 +1280,45 @@ def _render_individual_property_details(
     lines = [
         f"**{label}** (Property ID {pid})",
         f"- {price_line}",
-        f"- Structured location: {loc}",
+    ]
+    if locality_display:
+        lines.append(f"- Locality: {locality_display} ({loc})")
+    else:
+        lines.append(f"- Structured location: {loc}")
+    lines.extend([
         f"- Configuration & type: {type_line}",
-        f"- Structured project name: {project_name}",
-        "- Furnishing: Not specified in the structured property data.",
+        project_line,
+        f"- Furnishing: {furn_display}",
+    ])
+    if prop.get("bathrooms") is not None:
+        lines.append(f"- Bathrooms: {prop['bathrooms']}")
+    if prop.get("balconies") is not None:
+        lines.append(f"- Balconies: {prop['balconies']}")
+    if prop.get("carpet_area_sqft") is not None:
+        lines.append(f"- Carpet area: {prop['carpet_area_sqft']} sq ft")
+    if prop.get("super_area_sqft") is not None:
+        lines.append(f"- Super area: {prop['super_area_sqft']} sq ft")
+    if prop.get("floor_number") is not None:
+        floor_str = (
+            f"Floor {prop['floor_number']} out of {prop['total_floors']}"
+            if prop.get("total_floors") is not None
+            else f"Floor {prop['floor_number']}"
+        )
+        lines.append(f"- Floor: {floor_str}")
+    if prop.get("facing"):
+        lines.append(f"- Facing: {str(prop['facing']).replace('_', '-').title()}")
+    if prop.get("ownership"):
+        lines.append(f"- Ownership: {str(prop['ownership']).replace('_', ' ').title()}")
+    if prop.get("transaction_type"):
+        lines.append(f"- Transaction type: {str(prop['transaction_type']).replace('_', ' ').title()}")
+    if prop.get("price_conflict_status") and prop.get("price_conflict_status") != "NONE":
+        lines.append(f"- Price conflict notice: {str(prop['price_conflict_status']).replace('_', ' ')}")
+    lines.extend([
         f"- Structured amenities: {amenities_text}",
         f"- Nearby locations: {nearby_text}",
         f"- Structured possession date: {poss_text}",
         f"- Current availability: {avail_text}",
-    ]
+    ])
 
     full_sanitized_desc = _sanitize_description_text(prop.get("description"), max_chars=2000)
     display_desc = _sanitize_description_text(prop.get("description"), max_chars=_DISPLAY_DESC_MAX_CHARS)
@@ -1240,7 +1346,12 @@ def _render_individual_property_details(
     )
 
     if category == "furnishing":
-        if desc_excerpt:
+        if furn_raw:
+            spoken = (
+                f"Property {pid} is recorded as {furn_display.lower()} in the available historical dataset. "
+                "Its current furnishing condition has not been independently verified."
+            )
+        elif desc_excerpt:
             spoken = (
                 f"The structured record for property {pid} does not specify furnishing. "
                 f"{desc_prefix} {desc_excerpt} Its current furnishing condition has not been verified."
@@ -1671,6 +1782,7 @@ def _render_grounded_demo_response(
         if len(items) > len(shown)
         else ""
     )
+    eff_crit = (res.get("pagination") or {}).get("effective_criteria") or {}
     criteria_summary = []
     if eff_cfg or eff_ptype:
         criteria_summary.append(" ".join(p for p in (eff_cfg, eff_ptype) if p))
@@ -1678,7 +1790,25 @@ def _render_grounded_demo_response(
         criteria_summary.append(f"in {eff_loc}")
     if budget_disp:
         criteria_summary.append(f"within your budget of {budget_disp}")
-    criteria_text = " ".join(criteria_summary)
+    if eff_crit.get("furnishing"):
+        criteria_summary.append(str(eff_crit["furnishing"]).replace("_", " "))
+    if eff_crit.get("min_bathrooms"):
+        criteria_summary.append(f"at least {eff_crit['min_bathrooms']} bathrooms")
+    if eff_crit.get("min_balconies"):
+        criteria_summary.append(f"at least {eff_crit['min_balconies']} balconies")
+    if eff_crit.get("min_carpet_area_sqft"):
+        criteria_summary.append(f"min {eff_crit['min_carpet_area_sqft']} sq ft carpet area")
+    if eff_crit.get("min_super_area_sqft"):
+        criteria_summary.append(f"min {eff_crit['min_super_area_sqft']} sq ft super area")
+    if eff_crit.get("floor_preference"):
+        criteria_summary.append(f"{eff_crit['floor_preference']} floor")
+    if eff_crit.get("parking_required"):
+        criteria_summary.append("with parking")
+    if eff_crit.get("facing"):
+        criteria_summary.append(f"{str(eff_crit['facing']).replace('_', '-')} facing")
+    if eff_crit.get("transaction_type"):
+        criteria_summary.append(str(eff_crit["transaction_type"]).replace("_", " "))
+    criteria_text = ", ".join(criteria_summary[:2]) + (" — " + ", ".join(criteria_summary[2:]) if len(criteria_summary) > 2 else "") if False else " ".join(criteria_summary)
     if is_exploratory:
         has_saved = any(
             v is not None
@@ -2485,6 +2615,9 @@ async def _execute_registered_tool(
                     exclude_identities=exclude_identities,
                     provider_state=pstate,
                 )
+                if isinstance(result, dict) and isinstance(result.get("items"), list) and result["items"]:
+                    from backend.services.location_intelligence.property_geocoder import geocode_displayed_properties
+                    await geocode_displayed_properties(result["items"][:5])
                 if not result.get("error"):
                     conv_obj = session.get(Conversation, conversation_id)
                     saved_snap = dict(conv_obj.temp_requirements or {}) if conv_obj is not None else {}
@@ -2513,6 +2646,42 @@ async def _execute_registered_tool(
                     session=session,
                     conversation_id=conversation_id,
                 )
+            elif tool_name == "calculate_route":
+                from backend.services.location_intelligence.routing import RoutingService, validate_coordinates
+                args_d = result.get("arguments") or {}
+                dlat, dlon = args_d.get("dest_lat"), args_d.get("dest_lon")
+                olat, olon = args_d.get("origin_lat"), args_d.get("origin_lon")
+                if dlat is None or dlon is None:
+                    snap, _r, _s = _extract_latest_displayed_properties(session, conversation_id)
+                    ref_res = resolve_conversation_property_reference(str(args_d.get("property_reference") or "first"), snap)
+                    if ref_res and ref_res.get("found") and ref_res.get("item"):
+                        dlat = ref_res["item"].get("latitude")
+                        dlon = ref_res["item"].get("longitude")
+                if validate_coordinates(olat, olon) and validate_coordinates(dlat, dlon):
+                    rsvc = RoutingService()
+                    rt = await rsvc.get_route(
+                        float(olat), float(olon), float(dlat), float(dlon),
+                        mode=args_d.get("travel_mode", "driving"),
+                        conversation_key=str(conversation_id),
+                    )
+                    result = {"tool": "calculate_route", "status": "ok", "route": rt.to_dict()}
+                else:
+                    result = {"tool": "calculate_route", "error": "missing_coordinates", "message": "Origin or destination coordinates are unavailable for routing."}
+            elif tool_name == "evaluate_commute":
+                from backend.services.location_intelligence.commute import CommuteDestination, evaluate_property_commutes
+                from backend.services.location_intelligence.routing import RoutingService
+                args_d = result.get("arguments") or {}
+                snap, _r, _s = _extract_latest_displayed_properties(session, conversation_id)
+                dest = CommuteDestination(
+                    name=str(args_d.get("destination_name") or "Destination"),
+                    latitude=args_d.get("destination_lat"),
+                    longitude=args_d.get("destination_lon"),
+                    travel_mode=args_d.get("travel_mode", "driving"),
+                    max_duration_minutes=args_d.get("max_duration_minutes"),
+                )
+                rsvc = RoutingService()
+                evals = await evaluate_property_commutes(snap[:5], [dest], rsvc, conversation_key=str(conversation_id))
+                result = {"tool": "evaluate_commute", "status": "ok", "commutes": [e.to_dict() for e in evals]}
 
     return _record_tool_result(session, conversation_id, turn_id, tool_call, result)
 
@@ -2603,6 +2772,310 @@ async def run_agent_loop(
         content=incoming_message,
         role="customer",
     )
+
+    # Batch 1: Deterministic advanced filter extraction & clearing
+    adv_updates, adv_cleared = extract_advanced_filter_updates(incoming_message)
+    ambig_area = detect_ambiguous_area_request(incoming_message)
+    if ambig_area is not None:
+        if ambig_area["kind"] == "exact":
+            area_msg = (
+                f"I cannot filter by an exact {ambig_area['area_type']} area of {ambig_area['value']} sq ft, "
+                f"but I can filter for a minimum {ambig_area['area_type']} area of {ambig_area['value']} sq ft. "
+                "Would you like me to apply that minimum area filter?"
+            )
+        else:
+            area_msg = (
+                f"Just to clarify — did you mean a minimum {ambig_area['area_type']} area of "
+                f"{ambig_area['value']} sq ft (at least {ambig_area['value']} sq ft), or an exact "
+                f"{ambig_area['area_type']} area of {ambig_area['value']} sq ft? I can filter by minimum area."
+            )
+        add_message(
+            session=session,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            content=area_msg,
+            role="assistant",
+        )
+        return AgentRunResult(
+            session_id=session_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            reply=area_msg,
+            spoken_reply=area_msg,
+            requirements=_get_current_requirements(session, conversation_id),
+            tool_results=[],
+            tool_iterations=0,
+        )
+    if adv_updates or adv_cleared:
+        conv_obj = session.get(Conversation, conversation_id)
+        if conv_obj is not None:
+            temp_reqs = dict(conv_obj.temp_requirements or {})
+            saved_adv = dict(temp_reqs.get("advanced_filters") or {})
+            for cf in adv_cleared:
+                saved_adv.pop(cf, None)
+                temp_reqs.pop(cf, None)
+            for uk, uv in adv_updates.items():
+                if uk in {"location", "budget_max"}:
+                    temp_reqs[uk] = uv
+                else:
+                    saved_adv[uk] = uv
+            if saved_adv:
+                temp_reqs["advanced_filters"] = saved_adv
+            else:
+                temp_reqs.pop("advanced_filters", None)
+            conv_obj.temp_requirements = temp_reqs
+            session.flush()
+
+    # Batch 1: Conversation-scoped original listing link navigation using latest ordered search snapshot
+    search_rows = (
+        session.query(MessageModel.tool_name, MessageModel.tool_result)
+        .filter(
+            MessageModel.conversation_id == conversation_id,
+            MessageModel.role == "tool",
+            MessageModel.tool_name.in_(("search_live_properties", "search_properties", "recommend_properties")),
+        )
+        .order_by(MessageModel.message_id.desc())
+        .limit(10)
+        .all()
+    )
+    latest_items: list[dict[str, Any]] = []
+    for _tname, _tres in search_rows:
+        if not isinstance(_tres, dict) or _tres.get("error"):
+            continue
+        _cand = _tres.get("items") or _tres.get("listings")
+        if isinstance(_cand, list) and _cand:
+            latest_items = _cand
+            break
+    nav_result = resolve_source_navigation_request(incoming_message, latest_items)
+    if nav_result is not None:
+        nav_msg = nav_result["message"]
+        add_message(
+            session=session,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            content=nav_msg,
+            role="assistant",
+        )
+        return AgentRunResult(
+            session_id=session_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            reply=nav_msg,
+            spoken_reply=nav_msg,
+            requirements=_get_current_requirements(session, conversation_id),
+            tool_results=[],
+            tool_iterations=0,
+        )
+
+    def _sync_geocoded_items_to_latest_search(db_sess: Session, conv_id: int, updated_items: list[dict[str, Any]]) -> None:
+        if not updated_items:
+            return
+        from sqlalchemy.orm.attributes import flag_modified
+        from backend.models.message import Message as MessageModel
+        latest_search_row = (
+            db_sess.query(MessageModel)
+            .filter(
+                MessageModel.conversation_id == conv_id,
+                MessageModel.role == "tool",
+                MessageModel.tool_name.in_(("search_live_properties", "search_properties", "recommend_properties")),
+            )
+            .order_by(MessageModel.turn_id.desc(), MessageModel.message_id.desc())
+            .first()
+        )
+        if latest_search_row is None or not isinstance(latest_search_row.tool_result, dict):
+            return
+        res_dict = dict(latest_search_row.tool_result)
+        target_list = res_dict.get("items") or res_dict.get("listings")
+        if not isinstance(target_list, list):
+            return
+        coord_fields = ("latitude", "longitude", "formatted_address", "coordinate_source", "location_precision", "location_verified", "geocoder_version")
+        changed = False
+        for upd in updated_items:
+            if not isinstance(upd, dict) or upd.get("latitude") is None or upd.get("longitude") is None:
+                continue
+            u_lid = str(upd.get("listing_id")) if upd.get("listing_id") is not None else None
+            u_url = upd.get("url")
+            u_pid = upd.get("property_id")
+            for existing in target_list:
+                if not isinstance(existing, dict):
+                    continue
+                same_lid = u_lid and existing.get("listing_id") is not None and str(existing.get("listing_id")) == u_lid
+                same_url = u_url and existing.get("url") and existing.get("url") == u_url
+                same_pid = u_pid is not None and existing.get("property_id") == u_pid
+                if same_lid or same_url or same_pid:
+                    for cf in coord_fields:
+                        if cf in upd and existing.get(cf) != upd.get(cf):
+                            existing[cf] = upd.get(cf)
+                            changed = True
+        if changed:
+            latest_search_row.tool_result = res_dict
+            flag_modified(latest_search_row, "tool_result")
+
+    # Batch 2: Conversational map intent ("Show me the second property on the map" or "Show me all these properties on the map")
+    if re.search(r"\b(?:on\s+(?:the\s+)?map|show\s+.*\bmap\b|open\s+(?:the\s+)?map)\b", incoming_message or "", re.IGNORECASE) and not re.search(
+        r"\b(?:hospital|school|metro|park|supermarket|pharmacy|bank)\b", incoming_message or "", re.IGNORECASE
+    ):
+        is_all_map = bool(re.search(r"\b(?:all|these|those|them|displayed|current|every|properties)\b", incoming_message or "", re.IGNORECASE)) and not re.search(
+            r"\b(?:first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last|property\s+\d+|#\d+)\b", incoming_message or "", re.IGNORECASE
+        )
+        if is_all_map and latest_items:
+            from backend.services.location_intelligence.property_geocoder import geocode_displayed_properties
+            await geocode_displayed_properties(latest_items[:5])
+            _sync_geocoded_items_to_latest_search(session, conversation_id, latest_items[:5])
+            mapped_cnt = sum(1 for it in latest_items if it.get("latitude") is not None and it.get("longitude") is not None)
+            map_msg = f"Opening the interactive map with {len(latest_items)} displayed properties ({mapped_cnt} with resolved coordinates)."
+            map_res = {
+                "scope": "all",
+                "count": len(latest_items),
+                "mapped_count": mapped_cnt,
+                "items": latest_items,
+            }
+            add_tool_message(
+                session=session,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                content=_json_content(map_res),
+                tool_name="show_on_map",
+                tool_call_id=f"show-map-{uuid.uuid4().hex[:8]}",
+                tool_arguments={"scope": "all"},
+                tool_status="success",
+                tool_result=map_res,
+                tool_error=None,
+            )
+            add_message(
+                session=session,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                content=map_msg,
+                role="assistant",
+            )
+            return AgentRunResult(
+                session_id=session_id,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                reply=map_msg,
+                spoken_reply=map_msg,
+                requirements=_get_current_requirements(session, conversation_id),
+                tool_results=[{"tool_name": "show_on_map", "result": map_res}],
+                tool_iterations=0,
+            )
+        resolved_map = resolve_conversation_property_reference(incoming_message, latest_items)
+        if resolved_map and resolved_map.get("found") and resolved_map.get("item"):
+            from backend.services.location_intelligence.property_geocoder import geocode_displayed_properties
+            m_item = resolved_map["item"]
+            await geocode_displayed_properties([m_item])
+            _sync_geocoded_items_to_latest_search(session, conversation_id, [m_item])
+            m_pid = resolved_map.get("property_id")
+            m_lid = m_item.get("listing_id")
+            m_title = m_item.get("title") or m_item.get("project_name_normalized") or m_item.get("project_name") or f"Property {m_pid}"
+            m_lat = m_item.get("latitude")
+            m_lon = m_item.get("longitude")
+            m_prec = m_item.get("location_precision") or ("verified" if m_item.get("location_verified") else "approximate")
+            if m_lat is not None and m_lon is not None:
+                map_msg = f"Opening **{m_title}** on the interactive map (location precision: {m_prec})."
+            else:
+                map_msg = f"Opening the interactive map for **{m_title}**. Note: exact coordinates are unavailable for this listing, so a pin cannot be placed without inventing coordinates."
+            map_res = {
+                "scope": "single",
+                "property_id": m_pid,
+                "listing_id": str(m_lid) if m_lid is not None else None,
+                "latitude": m_lat,
+                "longitude": m_lon,
+                "precision": m_prec,
+                "items": [m_item],
+            }
+            add_tool_message(
+                session=session,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                content=_json_content(map_res),
+                tool_name="show_on_map",
+                tool_call_id=f"show-map-{uuid.uuid4().hex[:8]}",
+                tool_arguments={"scope": "single", "property_id": m_pid, "listing_id": str(m_lid) if m_lid is not None else None},
+                tool_status="success",
+                tool_result=map_res,
+                tool_error=None,
+            )
+            add_message(
+                session=session,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                content=map_msg,
+                role="assistant",
+            )
+            return AgentRunResult(
+                session_id=session_id,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                reply=map_msg,
+                spoken_reply=map_msg,
+                requirements=_get_current_requirements(session, conversation_id),
+                tool_results=[{"tool_name": "show_on_map", "result": map_res}],
+                tool_iterations=0,
+            )
+
+    # Batch 1: Deterministic requirement refinement & search refresh (resilient to LLM 429)
+    if (adv_updates or adv_cleared) and search_mode() != LIVE:
+        conv_obj = session.get(Conversation, conversation_id)
+        tr = dict(conv_obj.temp_requirements or {}) if conv_obj is not None else {}
+        has_core_search = any(tr.get(k) for k in ("location", "configuration", "property_type"))
+        low_msg = (incoming_message or "").lower()
+        is_non_search = bool(
+            re.search(
+                r"\b(?:hospital|school|metro|park|supermarket|compare|details|callback|consent|register|phone|email|open|original)\b",
+                low_msg,
+            )
+        )
+        if has_core_search and not is_non_search:
+            ref_res = execute_tool(
+                session,
+                "search_properties",
+                {},
+                conversation_id=conversation_id,
+            )
+            add_tool_message(
+                session=session,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                tool_name="search_properties",
+                tool_arguments={},
+                tool_result=ref_res,
+                content=_json_content(ref_res),
+            )
+            ref_tool_results = [{
+                "tool_name": "search_properties",
+                "arguments": {},
+                "result": ref_res,
+            }]
+            if ref_res.get("error"):
+                ref_display = "I updated your preferences, but could not refresh the search right now. Your previous results are preserved."
+                ref_spoken = ref_display
+            else:
+                reqs_now = _get_current_requirements(session, conversation_id)
+                rendered_ref = _render_grounded_demo_response(
+                    session,
+                    conversation_id,
+                    ref_tool_results,
+                    incoming_message=incoming_message,
+                )
+                ref_display, ref_spoken = rendered_ref if rendered_ref is not None else ("Search updated.", "Search updated.")
+            add_message(
+                session=session,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                content=ref_display,
+                role="assistant",
+            )
+            return AgentRunResult(
+                session_id=session_id,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                reply=ref_display,
+                spoken_reply=ref_spoken,
+                requirements=_get_current_requirements(session, conversation_id),
+                tool_results=ref_tool_results,
+                tool_iterations=1,
+            )
 
     tool_definitions = get_provider_tool_definitions()
 
@@ -3080,6 +3553,9 @@ async def run_agent_loop(
                 displayed_identities=exclude_ids,
             )
             if cached_res is not None:
+                if isinstance(cached_res.get("items"), list) and cached_res["items"]:
+                    from backend.services.location_intelligence.property_geocoder import geocode_displayed_properties
+                    await geocode_displayed_properties(cached_res["items"][:5])
                 cached_res["pagination"] = build_live_pagination_metadata(
                     result=cached_res,
                     effective_criteria=eff_criteria,
@@ -3270,29 +3746,6 @@ async def run_agent_loop(
     from backend import config as app_config
 
     if getattr(app_config, "LOCATION_INTELLIGENCE_ENABLED", False):
-        # Handle unsupported furnishing filter requests deterministically in demo mode
-        # without fabricating a filter or losing active property context.
-        if (
-            not live_enforced
-            and re.search(r"\b(?:furnished|semi[\s-]?furnished|unfurnished)\b", incoming_message or "", re.IGNORECASE)
-            and re.search(r"\b(?:only|filter|show\s+me|want|prefer|looking\s+for)\b", incoming_message or "", re.IGNORECASE)
-            and not re.search(r"\b(?:\d\s*bhk|hospital|school|metro|compare|details|property\s+id)\b", incoming_message or "", re.IGNORECASE)
-        ):
-            furn_msg = (
-                "Furnishing details aren't consistently available for these historical listings, "
-                "so I can't reliably filter them by furnishing yet."
-            )
-            return AgentRunResult(
-                session_id=session_id,
-                conversation_id=conversation_id,
-                turn_id=turn_id,
-                reply=furn_msg,
-                spoken_reply=furn_msg,
-                requirements=_get_current_requirements(session, conversation_id),
-                tool_results=tool_results,
-                tool_iterations=0,
-            )
-
         prior_loc_ctx = get_location_context(session, conversation_id)
         displayed_props, _refs, _src = _extract_latest_displayed_properties(session, conversation_id)
         det_amenity = parse_deterministic_amenity_intent(

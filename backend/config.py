@@ -35,6 +35,19 @@ if not DATABASE_URL:
     DATABASE_URL = f"sqlite+pysqlite:///{DB_PATH.as_posix()}"
 # LLM provider configuration
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "groq").strip().lower()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+LLM_PRIMARY_PROVIDER = os.getenv(
+    "LLM_PRIMARY_PROVIDER",
+    "gemini" if GEMINI_API_KEY else LLM_PROVIDER,
+).strip().lower()
+LLM_FALLBACK_PROVIDER = os.getenv("LLM_FALLBACK_PROVIDER", "groq").strip().lower()
+LLM_FALLBACK_ENABLED = os.getenv("LLM_FALLBACK_ENABLED", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip()
 GROQ_BASE_URL = os.getenv(
@@ -152,6 +165,14 @@ SARVAM_BASE_URL = os.getenv(
 # Mappls (location and amenity search)
 # ---------------------------------------------------------------------------
 
+OPENROUTESERVICE_API_KEY = os.getenv("OPENROUTESERVICE_API_KEY", "").strip()
+OPENROUTESERVICE_BASE_URL = os.getenv("OPENROUTESERVICE_BASE_URL", "https://api.openrouteservice.org").rstrip("/")
+ROUTING_PRIMARY_PROVIDER = os.getenv(
+    "ROUTING_PRIMARY_PROVIDER",
+    "openrouteservice" if OPENROUTESERVICE_API_KEY else "geoapify",
+).strip().lower()
+ROUTING_FALLBACK_PROVIDER = os.getenv("ROUTING_FALLBACK_PROVIDER", "geoapify").strip().lower()
+ROUTING_MAX_REQUESTS_PER_CONVERSATION = int(os.getenv("ROUTING_MAX_REQUESTS_PER_CONVERSATION", "15"))
 MAPPLS_API_KEY = os.getenv("MAPPLS_API_KEY", "").strip()
 MAPPLS_BASE_URL = os.getenv(
     "MAPPLS_BASE_URL",
@@ -271,6 +292,11 @@ __all__ = [
     "DB_PATH",
     "DATABASE_URL",
     "LLM_PROVIDER",
+    "LLM_PRIMARY_PROVIDER",
+    "LLM_FALLBACK_PROVIDER",
+    "LLM_FALLBACK_ENABLED",
+    "GEMINI_API_KEY",
+    "GEMINI_MODEL",
     "GROQ_API_KEY",
     "GROQ_MODEL",
     "GROQ_BASE_URL",
@@ -291,6 +317,11 @@ __all__ = [
     "MAX_AUDIO_UPLOAD_BYTES",
     "SARVAM_API_KEY",
     "SARVAM_BASE_URL",
+    "OPENROUTESERVICE_API_KEY",
+    "OPENROUTESERVICE_BASE_URL",
+    "ROUTING_PRIMARY_PROVIDER",
+    "ROUTING_FALLBACK_PROVIDER",
+    "ROUTING_MAX_REQUESTS_PER_CONVERSATION",
     "MAPPLS_API_KEY",
     "MAPPLS_BASE_URL",
     "APISH_API_KEY",

@@ -47,6 +47,16 @@ class CustomerRequirements(BaseModel):
     purchase_timeline: Optional[str] = None
     visit_readiness: Optional[str] = None
     contact_preference: Optional[str] = None
+    furnishing: Optional[str] = None
+    min_bathrooms: Optional[int] = None
+    min_balconies: Optional[int] = None
+    min_carpet_area_sqft: Optional[float] = None
+    min_super_area_sqft: Optional[float] = None
+    floor_preference: Optional[str] = None
+    parking_required: Optional[bool] = None
+    facing: Optional[str] = None
+    transaction_type: Optional[str] = None
+    area: Optional[str] = None
 
     _purchase_timeline_norm = field_validator("purchase_timeline", mode="before")(
         normalize_purchase_timeline
@@ -69,7 +79,7 @@ class CustomerRequirements(BaseModel):
         return self
 
 class NextAction(BaseModel):
-    action: Literal["ask_clarification", "show_properties", "offer_callback", "await_user", "error"]
+    action: Literal["ask_clarification", "show_properties", "show_map", "offer_callback", "await_user", "error"]
     message: Optional[str] = None
     property_ids: List[int] = Field(default_factory=list)
 
@@ -130,6 +140,25 @@ class LiveListingCard(BaseModel):
     possession_text: Optional[str] = None
     fetched_at: Optional[str] = None
     cached: Optional[bool] = None
+    thumbnail_url: Optional[str] = None
+    gallery_urls: Optional[List[str]] = None
+    description: Optional[str] = None
+    price_basis: Optional[str] = None
+    bathrooms: Optional[int] = None
+    balconies: Optional[int] = None
+    floor: Optional[str] = None
+    total_floors: Optional[int] = None
+    ownership: Optional[str] = None
+    society: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    formatted_address: Optional[str] = None
+    coordinate_source: Optional[str] = None
+    location_precision: Optional[str] = None
+    location_verified: Optional[bool] = None
+    geocoder_version: Optional[str] = None
+    validation_warnings: Optional[List[str]] = None
+    duplicate_group: Optional[Dict[str, Any]] = None
 
     @field_validator("url")
     @classmethod
@@ -353,3 +382,4 @@ class ConversationStateResponse(BaseModel):
     search_outcome: SearchOutcomeInfo = Field(default_factory=SearchOutcomeInfo)
     provider_coverage: Optional[ProviderCoverageSummary] = None
     conversion_state: Optional[CustomerConversionState] = None
+    map_state: Optional[Dict[str, Any]] = None

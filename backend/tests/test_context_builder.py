@@ -26,18 +26,7 @@ def test_empty_history_and_missing_requirements(dbsession: Session):
     assert ctx["history"] == []
     # requirements should be empty CustomerRequirements
     assert isinstance(ctx["requirements"], CustomerRequirements)
-    assert ctx["requirements"].model_dump() == {
-        "budget_min": None,
-        "budget_max": None,
-        "location": None,
-        "property_type": None,
-        "configuration": None,
-        "possession_before": None,
-        "availability": None,
-        "purchase_timeline": None,
-        "visit_readiness": None,
-        "contact_preference": None,
-    }
+    assert ctx["requirements"].model_dump(exclude_none=True) == {}
 
 
 def test_chronological_history(dbsession: Session):
@@ -117,18 +106,7 @@ def test_invalid_requirements_type_and_values(dbsession: Session):
     dbsession.commit()
     ctx = build_context(dbsession, conv.external_session_id, incoming_message="msg", history_limit=20)
     # Should fallback to empty requirements
-    assert ctx["requirements"].model_dump() == {
-        "budget_min": None,
-        "budget_max": None,
-        "location": None,
-        "property_type": None,
-        "configuration": None,
-        "possession_before": None,
-        "availability": None,
-        "purchase_timeline": None,
-        "visit_readiness": None,
-        "contact_preference": None,
-    }
+    assert ctx["requirements"].model_dump(exclude_none=True) == {}
 
     # Now store a dict with invalid budget values
     bad_req = {"budget_min": -100, "budget_max": -50}
@@ -136,18 +114,7 @@ def test_invalid_requirements_type_and_values(dbsession: Session):
     dbsession.commit()
     ctx2 = build_context(dbsession, conv.external_session_id, incoming_message="msg", history_limit=20)
     # Validation fails, fallback to empty
-    assert ctx2["requirements"].model_dump() == {
-        "budget_min": None,
-        "budget_max": None,
-        "location": None,
-        "property_type": None,
-        "configuration": None,
-        "possession_before": None,
-        "availability": None,
-        "purchase_timeline": None,
-        "visit_readiness": None,
-        "contact_preference": None,
-    }
+    assert ctx2["requirements"].model_dump(exclude_none=True) == {}
 
 
 def test_incoming_message_validation(dbsession: Session):

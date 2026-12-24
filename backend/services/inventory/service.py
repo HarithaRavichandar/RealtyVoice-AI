@@ -20,6 +20,8 @@ import asyncio
 import contextvars
 import dataclasses
 import logging
+import re
+import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -27,6 +29,7 @@ from enum import Enum
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from backend.orchestrator.providers.failures import CUSTOMER_MESSAGES, FailureKind
+from .telemetry import ExecutionTelemetryRecorder
 
 from .base import PropertyProvider
 from .credits import CreditLedger, CreditPolicy, InMemoryCreditLedger
@@ -135,6 +138,12 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
+def _norm_furnishing_val(value: Optional[str]) -> Optional[str]:
+    if not value or not isinstance(value, str):
+        return None
+    return re.sub(r"[-\s]+", "_", value.strip().lower())
+
+
 def _apply_checks(
     listing: NormalizedProperty, criteria: SearchCriteria
 ) -> Tuple[Optional[NormalizedProperty], Optional[str]]:
@@ -155,6 +164,44 @@ def _apply_checks(
         "property_type": check_property_type(listing, criteria.property_type),
         "possession": possession,
     }
+    if criteria.furnishing:
+        req_f = _norm_furnishing_val(criteria.furnishing)
+        actual_f = _norm_furnishing_val(listing.furnishing)
+        if not actual_f:
+            return None, "furnishing_unknown"
+        if req_f == "furnished_or_semi":
+            ok = actual_f in {"fully_furnished", "furnished", "semi_furnished"}
+        elif req_f == "furnished":
+            ok = actual_f in {"fully_furnished", "furnished"}
+        else:
+            ok = actual_f == req_f
+        if not ok:
+            return None, "furnishing_mismatch"
+        checks["furnishing"] = "match"
+
+    if criteria.min_bathrooms is not None:
+        if listing.bathrooms is None:
+            return None, "bathrooms_unknown"
+        if listing.bathrooms < criteria.min_bathrooms:
+            return None, "bathrooms_mismatch"
+        checks["bathrooms"] = "match"
+
+    if criteria.min_carpet_area_sqft is not None:
+        if listing.carpet_sqft is None:
+            return None, "carpet_area_unknown"
+        if listing.carpet_sqft < criteria.min_carpet_area_sqft:
+            return None, "carpet_area_mismatch"
+        checks["carpet_area"] = "match"
+
+    if criteria.transaction_type:
+        req_tx = _norm_furnishing_val(criteria.transaction_type)
+        actual_tx = _norm_furnishing_val(listing.transaction)
+        if not actual_tx:
+            return None, "transaction_unknown"
+        if req_tx != actual_tx:
+            return None, "transaction_mismatch"
+        checks["transaction_type"] = "match"
+
     return dataclasses.replace(listing, checks=checks), None
 
 
